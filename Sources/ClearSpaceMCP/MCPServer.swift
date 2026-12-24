@@ -1,26 +1,55 @@
 import ClearSpaceCore
 import Foundation
 
+private enum MCPValidationError: Error, LocalizedError {
+    case invalidParameter(String, String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidParameter(let name, let message):
+            return "Invalid parameter '\(name)': \(message)"
+        }
+    }
+}
+
 /// Strictly read-only MCP (Model Context Protocol) server over stdio.
 /// Exposes ClearSpace disk analysis, filtering, safety status, and junk detection tools.
 /// Contains zero destructive filesystem APIs.
 actor MCPServer {
     private let scanner = DiskScanner()
     private let duplicateDetector = DuplicateDetector()
-    private let safetyGuard = SafetyGuard()
+    private let safetyGuard = SafetyGuard(auditLogURL: SafetyGuard.defaultAuditLogURL())
     private let snapshotStore: ScanSnapshotStore
+    private let sharesAppSnapshots: Bool
+    private let defaultMaxSnapshotAgeSeconds: TimeInterval
     private var scanCache: [String: (result: ScanResult, capturedAt: Date)] = [:]
 
     private let serverName = "clearspace-mcp"
-    private let serverVersion = "0.3.0"
+    private let serverVersion = ClearSpaceVersion.current
     private let defaultProtocolVersion = "2024-11-05"
 
     init() {
-        if let customDir = ProcessInfo.processInfo.environment["CLEARSPACE_SNAPSHOT_DIR"], !customDir.isEmpty {
+        let env = ProcessInfo.processInfo.environment
+        if let customDir = env["CLEARSPACE_SNAPSHOT_DIR"], !customDir.isEmpty {
             let expanded = (customDir as NSString).expandingTildeInPath
             self.snapshotStore = ScanSnapshotStore(directoryURL: URL(fileURLWithPath: expanded))
+            self.sharesAppSnapshots = false
+        } else if let shareFlag = env["CLEARSPACE_MCP_SHARE_APP_SNAPSHOTS"],
+                  ["1", "true", "yes"].contains(shareFlag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        {
+            self.snapshotStore = ScanSnapshotStore(directoryURL: ScanSnapshotStore.defaultDirectoryURL())
+            self.sharesAppSnapshots = true
         } else {
-            self.snapshotStore = ScanSnapshotStore()
+            self.snapshotStore = ScanSnapshotStore(directoryURL: ScanSnapshotStore.defaultMCPDirectoryURL())
+            self.sharesAppSnapshots = false
+        }
+
+        if let rawAge = env["CLEARSPACE_MCP_MAX_SNAPSHOT_AGE_SECONDS"],
+           let parsed = Double(rawAge), parsed.isFinite, parsed >= 0
+        {
+            self.defaultMaxSnapshotAgeSeconds = min(parsed, 31_536_000)
+        } else {
+            self.defaultMaxSnapshotAgeSeconds = 3_600
         }
     }
 
@@ -201,7 +230,11 @@ actor MCPServer {
                         ]),
                         "max_depth": .object([
                             "type": .string("integer"),
-                            "description": .string("Optional Quick Scan depth (e.g., 2, 3, or 4) that keeps only upper folder levels in the tree while summing deeper sizes rapidly. Omit for full deep scan."),
+                            "description": .string("Optional Quick Scan depth (1–64) that keeps only upper folder levels in the tree while summing deeper sizes rapidly. Omit for full deep scan."),
+                        ]),
+                        "max_age_seconds": .object([
+                            "type": .string("number"),
+                            "description": .string("Optional maximum snapshot age in seconds before rescanning (default: 3600)."),
                         ]),
                     ]),
                 ]),
@@ -228,6 +261,7 @@ actor MCPServer {
                         "scope": .object(["type": .string("string"), "description": .string("'current_folder' or 'all_matching_files' (default: 'all_matching_files').")]),
                         "limit": .object(["type": .string("integer"), "description": .string("Maximum items to return (default: 25, max: 200).")]),
                         "exclude_cloud_drives": .object(["type": .string("boolean"), "description": .string("Skip cloud-sync folders (default: true).")]),
+                        "max_age_seconds": .object(["type": .string("number"), "description": .string("Maximum snapshot age in seconds before rescanning (default: 3600).")]),
                         "force_rescan": .object(["type": .string("boolean"), "description": .string("Force a fresh scan (default: false).")]),
                     ]),
                 ]),
@@ -243,6 +277,7 @@ actor MCPServer {
                         "junk_category": .object(["type": .string("string"), "description": .string("Optional single JunkCategory to focus on.")]),
                         "items_per_group": .object(["type": .string("integer"), "description": .string("Max items returned per category (default: 15, max: 100).")]),
                         "exclude_cloud_drives": .object(["type": .string("boolean"), "description": .string("Skip cloud-sync folders (default: true).")]),
+                        "max_age_seconds": .object(["type": .string("number"), "description": .string("Maximum snapshot age in seconds before rescanning (default: 3600).")]),
                         "force_rescan": .object(["type": .string("boolean"), "description": .string("Force a fresh scan (default: false).")]),
                     ]),
                 ]),
@@ -257,6 +292,7 @@ actor MCPServer {
                         "path": .object(["type": .string("string"), "description": .string("Directory path (default: '~').")]),
                         "extensions_limit": .object(["type": .string("integer"), "description": .string("Number of top extensions to return (default: 20, max: 100).")]),
                         "exclude_cloud_drives": .object(["type": .string("boolean"), "description": .string("Skip cloud-sync folders (default: true).")]),
+                        "max_age_seconds": .object(["type": .string("number"), "description": .string("Maximum snapshot age in seconds before rescanning (default: 3600).")]),
                         "force_rescan": .object(["type": .string("boolean"), "description": .string("Force a fresh scan (default: false).")]),
                     ]),
                 ]),
@@ -264,7 +300,7 @@ actor MCPServer {
             ]),
             .object([
                 "name": .string("list_snapshots"),
-                "description": .string("List persistent scan snapshots stored on disk (shared with ClearSpaceApp) so you can see previously scanned locations without rescanning."),
+                "description": .string("List persistent scan snapshots available to ClearSpaceMCP. By default MCP uses an isolated store; set CLEARSPACE_MCP_SHARE_APP_SNAPSHOTS=1 to opt into reading ClearSpaceApp snapshots."),
                 "inputSchema": .object([
                     "type": .string("object"),
                     "properties": .object([:]),
@@ -273,15 +309,16 @@ actor MCPServer {
             ]),
             .object([
                 "name": .string("find_duplicate_files"),
-                "description": .string("Detect byte-for-byte duplicate files using exact size, hardlink deduplication, partial hash, and full streaming SHA-256 verification (strictly read-only)."),
+                "description": .string("Detect byte-for-byte duplicate files using exact size, hardlink deduplication, partial hash, and full streaming SHA-256 verification (strictly read-only; excludes Trash)."),
                 "inputSchema": .object([
                     "type": .string("object"),
                     "properties": .object([
                         "path": .object(["type": .string("string"), "description": .string("Directory path (default: '~').")]),
-                        "min_size_kb": .object(["type": .string("integer"), "description": .string("Minimum file size in KB to consider (default: 100).")]),
+                        "min_size_kb": .object(["type": .string("integer"), "description": .string("Minimum file size in KB to consider (default: 100, range: 1–1000000000).")]),
                         "skip_inside_packages": .object(["type": .string("boolean"), "description": .string("Skip internal files inside .app/.framework bundles (default: true).")]),
                         "limit": .object(["type": .string("integer"), "description": .string("Maximum duplicate groups to return (default: 25, max: 200).")]),
                         "exclude_cloud_drives": .object(["type": .string("boolean"), "description": .string("Skip cloud-sync folders (default: true).")]),
+                        "max_age_seconds": .object(["type": .string("number"), "description": .string("Maximum snapshot age in seconds before rescanning (default: 3600).")]),
                         "force_rescan": .object(["type": .string("boolean"), "description": .string("Force a fresh directory scan (default: false).")]),
                     ]),
                 ]),
@@ -313,7 +350,7 @@ actor MCPServer {
                 let rawHome = args["home_directory"]?.stringValue ?? "~"
                 let homePath = resolveURL(rawHome).path
                 let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
-                let limit = min(50, max(1, args["top_items_limit"]?.intValue ?? 15))
+                let limit = try parseBoundedInt(args, key: "top_items_limit", defaultValue: 15, minValue: 1, maxValue: 50)
                 let options = ScanOptions(excludeCloudDrives: excludeCloud, maxDepth: nil)
                 let scan = try await scanner.scanHotspots(homeDirectory: homePath, options: options)
                 result = MCPResponseBuilder.toolJSONResult(
@@ -323,14 +360,16 @@ actor MCPServer {
             case "scan_directory":
                 let rawPath = args["path"]?.stringValue ?? "~"
                 let force = args["force_rescan"]?.boolValue ?? false
-                let limit = min(100, max(1, args["top_items_limit"]?.intValue ?? 15))
+                let limit = try parseBoundedInt(args, key: "top_items_limit", defaultValue: 15, minValue: 1, maxValue: 100)
                 let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
-                let maxDepth = args["max_depth"]?.intValue.map { max(1, $0) }
+                let maxDepth = try parseOptionalBoundedInt(args, key: "max_depth", minValue: 1, maxValue: 64)
+                let maxAge = try parseOptionalBoundedDouble(args, key: "max_age_seconds", minValue: 0, maxValue: 31_536_000) ?? defaultMaxSnapshotAgeSeconds
                 let loaded = try await getOrScan(
                     path: rawPath,
                     excludeCloudDrives: excludeCloud,
                     maxDepth: maxDepth,
-                    forceRescan: force
+                    forceRescan: force,
+                    maxAgeSeconds: maxAge
                 )
                 result = MCPResponseBuilder.toolJSONResult(
                     scanSummaryJSON(loaded.result, topItemsLimit: limit, fromSnapshot: loaded.fromSnapshot, capturedAt: loaded.capturedAt)
@@ -340,42 +379,68 @@ actor MCPServer {
                 let rawPath = args["path"]?.stringValue ?? "~"
                 let force = args["force_rescan"]?.boolValue ?? false
                 let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
+                let maxAge = try parseOptionalBoundedDouble(args, key: "max_age_seconds", minValue: 0, maxValue: 31_536_000) ?? defaultMaxSnapshotAgeSeconds
                 let loaded = try await getOrScan(
                     path: rawPath,
                     excludeCloudDrives: excludeCloud,
                     maxDepth: nil,
-                    forceRescan: force
+                    forceRescan: force,
+                    maxAgeSeconds: maxAge
                 )
-                result = MCPResponseBuilder.toolJSONResult(listLargestItemsJSON(scan: loaded.result, args: args))
+                result = MCPResponseBuilder.toolJSONResult(
+                    try listLargestItemsJSON(
+                        scan: loaded.result,
+                        args: args,
+                        fromSnapshot: loaded.fromSnapshot,
+                        capturedAt: loaded.capturedAt
+                    )
+                )
 
             case "find_not_needed_files":
                 let rawPath = args["path"]?.stringValue ?? "~"
                 let force = args["force_rescan"]?.boolValue ?? false
                 let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
-                let perGroup = min(100, max(1, args["items_per_group"]?.intValue ?? 15))
+                let perGroup = try parseBoundedInt(args, key: "items_per_group", defaultValue: 15, minValue: 1, maxValue: 100)
                 let filterCat = args["junk_category"]?.stringValue.flatMap { JunkCategory(rawValue: $0) }
+                let maxAge = try parseOptionalBoundedDouble(args, key: "max_age_seconds", minValue: 0, maxValue: 31_536_000) ?? defaultMaxSnapshotAgeSeconds
                 let loaded = try await getOrScan(
                     path: rawPath,
                     excludeCloudDrives: excludeCloud,
                     maxDepth: nil,
-                    forceRescan: force
+                    forceRescan: force,
+                    maxAgeSeconds: maxAge
                 )
                 result = MCPResponseBuilder.toolJSONResult(
-                    notNeededJSON(scan: loaded.result, filterCategory: filterCat, itemsPerGroup: perGroup)
+                    notNeededJSON(
+                        scan: loaded.result,
+                        filterCategory: filterCat,
+                        itemsPerGroup: perGroup,
+                        fromSnapshot: loaded.fromSnapshot,
+                        capturedAt: loaded.capturedAt
+                    )
                 )
 
             case "get_space_breakdown":
                 let rawPath = args["path"]?.stringValue ?? "~"
                 let force = args["force_rescan"]?.boolValue ?? false
                 let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
-                let extLimit = min(100, max(1, args["extensions_limit"]?.intValue ?? 20))
+                let extLimit = try parseBoundedInt(args, key: "extensions_limit", defaultValue: 20, minValue: 1, maxValue: 100)
+                let maxAge = try parseOptionalBoundedDouble(args, key: "max_age_seconds", minValue: 0, maxValue: 31_536_000) ?? defaultMaxSnapshotAgeSeconds
                 let loaded = try await getOrScan(
                     path: rawPath,
                     excludeCloudDrives: excludeCloud,
                     maxDepth: nil,
-                    forceRescan: force
+                    forceRescan: force,
+                    maxAgeSeconds: maxAge
                 )
-                result = MCPResponseBuilder.toolJSONResult(breakdownJSON(scan: loaded.result, extensionsLimit: extLimit))
+                result = MCPResponseBuilder.toolJSONResult(
+                    breakdownJSON(
+                        scan: loaded.result,
+                        extensionsLimit: extLimit,
+                        fromSnapshot: loaded.fromSnapshot,
+                        capturedAt: loaded.capturedAt
+                    )
+                )
 
             case "list_snapshots":
                 result = MCPResponseBuilder.toolJSONResult(snapshotsListJSON())
@@ -384,22 +449,35 @@ actor MCPServer {
                 let rawPath = args["path"]?.stringValue ?? "~"
                 let force = args["force_rescan"]?.boolValue ?? false
                 let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
-                let minKB = max(1, args["min_size_kb"]?.intValue ?? 100)
+                let minKB = try parseBoundedInt(args, key: "min_size_kb", defaultValue: 100, minValue: 1, maxValue: 1_000_000_000)
+                let (minBytes, overflow) = Int64(minKB).multipliedReportingOverflow(by: 1_000)
+                if overflow {
+                    throw MCPValidationError.invalidParameter("min_size_kb", "Value overflows byte range.")
+                }
                 let skipPackages = args["skip_inside_packages"]?.boolValue ?? true
-                let limit = min(200, max(1, args["limit"]?.intValue ?? 25))
+                let limit = try parseBoundedInt(args, key: "limit", defaultValue: 25, minValue: 1, maxValue: 200)
+                let maxAge = try parseOptionalBoundedDouble(args, key: "max_age_seconds", minValue: 0, maxValue: 31_536_000) ?? defaultMaxSnapshotAgeSeconds
                 let loaded = try await getOrScan(
                     path: rawPath,
                     excludeCloudDrives: excludeCloud,
                     maxDepth: nil,
-                    forceRescan: force
+                    forceRescan: force,
+                    maxAgeSeconds: maxAge
                 )
                 let options = DuplicateScanOptions(
-                    minFileSizeBytes: Int64(minKB) * 1_000,
+                    minFileSizeBytes: minBytes,
                     skipInsidePackages: skipPackages,
                     maxGroups: limit
                 )
                 let report = try await duplicateDetector.findDuplicates(in: loaded.result.rootNode, options: options)
-                result = MCPResponseBuilder.toolJSONResult(duplicateReportJSON(rootPath: loaded.result.rootNode.url.path, report: report))
+                result = MCPResponseBuilder.toolJSONResult(
+                    duplicateReportJSON(
+                        rootPath: loaded.result.rootNode.url.path,
+                        report: report,
+                        fromSnapshot: loaded.fromSnapshot,
+                        capturedAt: loaded.capturedAt
+                    )
+                )
 
             default:
                 result = MCPResponseBuilder.toolErrorResult("Unknown tool: \(name)")
@@ -417,22 +495,85 @@ actor MCPServer {
         return URL(fileURLWithPath: expanded).standardizedFileURL
     }
 
+    private func parseBoundedInt(
+        _ args: JSONValue,
+        key: String,
+        defaultValue: Int,
+        minValue: Int,
+        maxValue: Int
+    ) throws -> Int {
+        guard let raw = args[key], raw != .null else {
+            return defaultValue
+        }
+        guard let parsed = raw.intValue else {
+            throw MCPValidationError.invalidParameter(key, "Expected an integer in range \(minValue)...\(maxValue).")
+        }
+        guard parsed >= minValue && parsed <= maxValue else {
+            throw MCPValidationError.invalidParameter(key, "Expected value in range \(minValue)...\(maxValue), got \(parsed).")
+        }
+        return parsed
+    }
+
+    private func parseOptionalBoundedInt(
+        _ args: JSONValue,
+        key: String,
+        minValue: Int,
+        maxValue: Int
+    ) throws -> Int? {
+        guard let raw = args[key], raw != .null else {
+            return nil
+        }
+        guard let parsed = raw.intValue else {
+            throw MCPValidationError.invalidParameter(key, "Expected an integer in range \(minValue)...\(maxValue).")
+        }
+        guard parsed >= minValue && parsed <= maxValue else {
+            throw MCPValidationError.invalidParameter(key, "Expected value in range \(minValue)...\(maxValue), got \(parsed).")
+        }
+        return parsed
+    }
+
+    private func parseOptionalBoundedDouble(
+        _ args: JSONValue,
+        key: String,
+        minValue: Double,
+        maxValue: Double
+    ) throws -> Double? {
+        guard let raw = args[key], raw != .null else {
+            return nil
+        }
+        guard let parsed = raw.finiteDoubleValue else {
+            throw MCPValidationError.invalidParameter(key, "Expected a finite number in range \(minValue)...\(maxValue).")
+        }
+        guard parsed >= minValue && parsed <= maxValue else {
+            throw MCPValidationError.invalidParameter(key, "Expected value in range \(minValue)...\(maxValue).")
+        }
+        return parsed
+    }
+
     private func getOrScan(
         path: String,
         excludeCloudDrives: Bool,
         maxDepth: Int?,
-        forceRescan: Bool
+        forceRescan: Bool,
+        maxAgeSeconds: TimeInterval
     ) async throws -> (result: ScanResult, fromSnapshot: Bool, capturedAt: Date) {
         let url = resolveURL(path)
         let depthKey = maxDepth.map(String.init) ?? "full"
         let cacheKey = "\(url.path)|cloud=\(excludeCloudDrives)|depth=\(depthKey)"
-        if !forceRescan, let cached = scanCache[cacheKey] {
+        let now = Date()
+        if !forceRescan,
+           let cached = scanCache[cacheKey],
+           now.timeIntervalSince(cached.capturedAt) <= maxAgeSeconds
+        {
             return (cached.result, true, cached.capturedAt)
         }
         if !forceRescan,
-           let stored = try? snapshotStore.loadLatest(for: url),
-           stored.scanResult.maxDepth == maxDepth,
-           stored.scanResult.excludedCloudDrives == excludeCloudDrives
+           let stored = try? snapshotStore.loadLatest(
+               for: url,
+               maxDepth: maxDepth,
+               excludedCloudDrives: excludeCloudDrives
+           ),
+           now.timeIntervalSince(stored.metadata.capturedAt) <= maxAgeSeconds
         {
             scanCache[cacheKey] = (stored.scanResult, stored.metadata.capturedAt)
             return (stored.scanResult, true, stored.metadata.capturedAt)
@@ -452,6 +593,8 @@ actor MCPServer {
                 "root_path": .string(meta.rootPath),
                 "root_name": .string(meta.rootName),
                 "captured_at": .string(formatter.string(from: meta.capturedAt)),
+                "max_depth": meta.maxDepth.map { .int(Int64($0)) } ?? .null,
+                "exclude_cloud_drives": .bool(meta.excludedCloudDrives),
                 "total_allocated_bytes": .int(meta.totalAllocatedBytes),
                 "total_formatted": .string(ByteFormatting.string(from: meta.totalAllocatedBytes)),
                 "total_files_scanned": .int(Int64(meta.totalFilesScanned)),
@@ -461,6 +604,7 @@ actor MCPServer {
         }
         return .object([
             "snapshot_directory": .string(snapshotStore.directoryURL.path),
+            "sharing_app_snapshots": .bool(sharesAppSnapshots),
             "count": .int(Int64(items.count)),
             "snapshots": .array(items),
         ])
@@ -491,8 +635,10 @@ actor MCPServer {
                 "summary": .string(hook.summary),
             ])
         }
+        let formatter = ISO8601DateFormatter()
         let auditEntries: [JSONValue] = safetyGuard.auditLog.map { entry in
             .object([
+                "timestamp": .string(formatter.string(from: entry.timestamp)),
                 "outcome": .string(entry.outcome.rawValue),
                 "target": .string(entry.targetSummary),
                 "reason": .string(entry.reason),
@@ -540,17 +686,28 @@ actor MCPServer {
         return .object(obj)
     }
 
+    private func snapshotFreshnessFields(fromSnapshot: Bool, capturedAt: Date) -> [String: JSONValue] {
+        let formatter = ISO8601DateFormatter()
+        let age = max(0, Int64(Date().timeIntervalSince(capturedAt)))
+        return [
+            "from_snapshot": .bool(fromSnapshot),
+            "snapshot_captured_at": .string(formatter.string(from: capturedAt)),
+            "snapshot_age_seconds": .int(age),
+        ]
+    }
+
     private func scanSummaryJSON(_ scan: ScanResult, topItemsLimit: Int, fromSnapshot: Bool, capturedAt: Date) -> JSONValue {
         let root = scan.rootNode
         let categories = NodeFilterEngine.categoryBreakdown(for: root)
         let junk = NodeFilterEngine.junkBreakdown(for: root, maxItemsPerGroup: 1)
         let topItems = Array(root.children.prefix(topItemsLimit)).map(nodeJSON)
-        let formatter = ISO8601DateFormatter()
+        let freshness = snapshotFreshnessFields(fromSnapshot: fromSnapshot, capturedAt: capturedAt)
 
         return .object([
             "read_only": .bool(true),
-            "from_snapshot": .bool(fromSnapshot),
-            "snapshot_captured_at": .string(formatter.string(from: capturedAt)),
+            "from_snapshot": freshness["from_snapshot"] ?? .bool(fromSnapshot),
+            "snapshot_captured_at": freshness["snapshot_captured_at"] ?? .null,
+            "snapshot_age_seconds": freshness["snapshot_age_seconds"] ?? .int(0),
             "root_path": .string(root.url.path),
             "total_allocated_bytes": .int(root.allocatedSize),
             "total_formatted": .string(root.formattedSize),
@@ -579,7 +736,12 @@ actor MCPServer {
         ])
     }
 
-    private func listLargestItemsJSON(scan: ScanResult, args: JSONValue) -> JSONValue {
+    private func listLargestItemsJSON(
+        scan: ScanResult,
+        args: JSONValue,
+        fromSnapshot: Bool,
+        capturedAt: Date
+    ) throws -> JSONValue {
         var criteria = FilterCriteria()
         criteria.scope = args["scope"]?.stringValue == "current_folder" ? .currentFolder : .allMatchingFiles
         if let query = args["search"]?.stringValue {
@@ -588,11 +750,11 @@ actor MCPServer {
         if let catRaw = args["category"]?.stringValue, let cat = FileCategory(rawValue: catRaw) {
             criteria.selectedCategories = [cat]
         }
-        if let minMB = args["min_size_mb"]?.doubleValue, minMB > 0 {
+        if let minMB = try parseOptionalBoundedDouble(args, key: "min_size_mb", minValue: 0, maxValue: 1_000_000_000), minMB > 0 {
             criteria.sizePreset = .custom
             criteria.customMinMB = minMB
         }
-        if let maxMB = args["max_size_mb"]?.doubleValue, maxMB > 0 {
+        if let maxMB = try parseOptionalBoundedDouble(args, key: "max_size_mb", minValue: 0, maxValue: 1_000_000_000), maxMB > 0 {
             criteria.sizePreset = .custom
             criteria.customMaxMB = maxMB
         }
@@ -608,16 +770,20 @@ actor MCPServer {
             criteria.onlyNotNeeded = true
         }
 
-        let limit = min(200, max(1, args["limit"]?.intValue ?? 25))
+        let limit = try parseBoundedInt(args, key: "limit", defaultValue: 25, minValue: 1, maxValue: 200)
         let result = NodeFilterEngine.filteredItems(
             root: scan.rootNode,
             currentFolder: scan.rootNode,
             criteria: criteria,
             flatLimit: limit
         )
+        let freshness = snapshotFreshnessFields(fromSnapshot: fromSnapshot, capturedAt: capturedAt)
 
         return .object([
             "read_only": .bool(true),
+            "from_snapshot": freshness["from_snapshot"] ?? .bool(fromSnapshot),
+            "snapshot_captured_at": freshness["snapshot_captured_at"] ?? .null,
+            "snapshot_age_seconds": freshness["snapshot_age_seconds"] ?? .int(0),
             "root_path": .string(scan.rootNode.url.path),
             "total_matched_count": .int(Int64(result.totalMatchedCount)),
             "total_matched_bytes": .int(result.totalMatchedBytes),
@@ -627,14 +793,24 @@ actor MCPServer {
         ])
     }
 
-    private func notNeededJSON(scan: ScanResult, filterCategory: JunkCategory?, itemsPerGroup: Int) -> JSONValue {
+    private func notNeededJSON(
+        scan: ScanResult,
+        filterCategory: JunkCategory?,
+        itemsPerGroup: Int,
+        fromSnapshot: Bool,
+        capturedAt: Date
+    ) -> JSONValue {
         let summary = NodeFilterEngine.junkBreakdown(for: scan.rootNode, maxItemsPerGroup: itemsPerGroup)
         let groups = summary.groups.filter { filterCategory == nil || $0.category == filterCategory }
         let totalBytes = groups.reduce(Int64(0)) { $0 + $1.totalBytes }
         let totalCount = groups.reduce(0) { $0 + $1.itemCount }
+        let freshness = snapshotFreshnessFields(fromSnapshot: fromSnapshot, capturedAt: capturedAt)
 
         return .object([
             "read_only": .bool(true),
+            "from_snapshot": freshness["from_snapshot"] ?? .bool(fromSnapshot),
+            "snapshot_captured_at": freshness["snapshot_captured_at"] ?? .null,
+            "snapshot_age_seconds": freshness["snapshot_age_seconds"] ?? .int(0),
             "root_path": .string(scan.rootNode.url.path),
             "total_reclaimable_bytes": .int(totalBytes),
             "total_reclaimable_formatted": .string(ByteFormatting.string(from: totalBytes)),
@@ -653,12 +829,21 @@ actor MCPServer {
         ])
     }
 
-    private func breakdownJSON(scan: ScanResult, extensionsLimit: Int) -> JSONValue {
+    private func breakdownJSON(
+        scan: ScanResult,
+        extensionsLimit: Int,
+        fromSnapshot: Bool,
+        capturedAt: Date
+    ) -> JSONValue {
         let categories = NodeFilterEngine.categoryBreakdown(for: scan.rootNode)
         let extensions = NodeFilterEngine.extensionBreakdown(for: scan.rootNode, limit: extensionsLimit)
+        let freshness = snapshotFreshnessFields(fromSnapshot: fromSnapshot, capturedAt: capturedAt)
 
         return .object([
             "read_only": .bool(true),
+            "from_snapshot": freshness["from_snapshot"] ?? .bool(fromSnapshot),
+            "snapshot_captured_at": freshness["snapshot_captured_at"] ?? .null,
+            "snapshot_age_seconds": freshness["snapshot_age_seconds"] ?? .int(0),
             "root_path": .string(scan.rootNode.url.path),
             "total_bytes": .int(scan.rootNode.allocatedSize),
             "total_formatted": .string(scan.rootNode.formattedSize),
@@ -685,9 +870,18 @@ actor MCPServer {
         ])
     }
 
-    private func duplicateReportJSON(rootPath: String, report: DuplicateReport) -> JSONValue {
-        .object([
+    private func duplicateReportJSON(
+        rootPath: String,
+        report: DuplicateReport,
+        fromSnapshot: Bool,
+        capturedAt: Date
+    ) -> JSONValue {
+        let freshness = snapshotFreshnessFields(fromSnapshot: fromSnapshot, capturedAt: capturedAt)
+        return .object([
             "read_only": .bool(true),
+            "from_snapshot": freshness["from_snapshot"] ?? .bool(fromSnapshot),
+            "snapshot_captured_at": freshness["snapshot_captured_at"] ?? .null,
+            "snapshot_age_seconds": freshness["snapshot_age_seconds"] ?? .int(0),
             "root_path": .string(rootPath),
             "total_wasted_bytes": .int(report.totalWastedBytes),
             "total_wasted_formatted": .string(ByteFormatting.string(from: report.totalWastedBytes)),
@@ -696,7 +890,7 @@ actor MCPServer {
             "skipped_hardlink_count": .int(Int64(report.skippedHardlinkCount)),
             "min_file_size_bytes": .int(report.minFileSizeBytes),
             "duration_seconds": .double((report.durationSeconds * 1000).rounded() / 1000.0),
-            "note": .string("Read-only SHA-256 verification. Nothing has been deleted."),
+            "note": .string("Read-only SHA-256 verification (excludes Trash). Nothing has been deleted."),
             "groups": .array(report.groups.map { group in
                 .object([
                     "sha256": .string(group.sha256),

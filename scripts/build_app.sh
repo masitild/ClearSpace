@@ -2,6 +2,17 @@
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+VERSION_FILE="${PROJECT_DIR}/VERSION"
+if [[ -f "${VERSION_FILE}" ]]; then
+  DEFAULT_VERSION="$(tr -d '[:space:]' < "${VERSION_FILE}")"
+else
+  DEFAULT_VERSION="0.4.1"
+fi
+APP_VERSION="${APP_VERSION:-${DEFAULT_VERSION}}"
+APP_BUILD="${APP_BUILD:-4}"
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+NOTARY_PROFILE="${NOTARY_PROFILE:-}"
+
 SCRATCH_PATH="${SCRATCH_PATH:-/tmp/clearspace-release-build}"
 BUILD_DIR="${PROJECT_DIR}/build"
 APP_DIR="${BUILD_DIR}/ClearSpace.app"
@@ -64,7 +75,7 @@ else
   swift -module-cache-path /tmp/swift-mc "${PROJECT_DIR}/scripts/generate_icon.swift" "${RESOURCES_DIR}/AppIcon.icns"
 fi
 
-cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
+cat > "${CONTENTS_DIR}/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -86,9 +97,9 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>${APP_BUILD}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -99,8 +110,25 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
 </plist>
 EOF
 
+# Strip Finder metadata xattrs that cause codesign to reject bundles synced/indexed under ~/Documents.
+xattr -dr com.apple.FinderInfo "${APP_DIR}" 2>/dev/null || true
+
+# Sign the bundle so Info.plist (CFBundleIdentifier) is bound into the signature.
+# Defaults to ad-hoc signing (`-`); set CODESIGN_IDENTITY to a Developer ID Application cert for distribution.
+if [[ "${CODESIGN_IDENTITY}" == "-" ]]; then
+  codesign --force --deep --sign - "${APP_DIR}"
+else
+  codesign --force --deep --options runtime --timestamp --sign "${CODESIGN_IDENTITY}" "${APP_DIR}"
+  if [[ -n "${NOTARY_PROFILE}" ]]; then
+    NOTARY_ZIP="/tmp/clearspace-notarize-${APP_VERSION}.zip"
+    ditto -c -k --keepParent "${APP_DIR}" "${NOTARY_ZIP}"
+    xcrun notarytool submit "${NOTARY_ZIP}" --keychain-profile "${NOTARY_PROFILE}" --wait
+    xcrun stapler staple "${APP_DIR}"
+  fi
+fi
+
 # Prompt Finder to refresh the bundle icon cache.
 touch "${APP_DIR}"
 
-echo "Packaged ${APP_DIR} (with AppIcon.icns)"
+echo "Packaged ${APP_DIR} v${APP_VERSION} (with AppIcon.icns)"
 echo "Packaged ${BUILD_DIR}/ClearSpaceMCP"

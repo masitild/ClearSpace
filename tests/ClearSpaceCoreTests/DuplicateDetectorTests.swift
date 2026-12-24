@@ -126,5 +126,55 @@ enum DuplicateDetectorTests {
             runner.expectEqual(report.groups.count, 0, "Dataless files must not be hashed or flagged as wasted space")
             runner.expectEqual(report.totalWastedBytes, 0)
         }
+
+        await runner.test("DuplicateDetector: excludes .Trash so trashed copy is never kept over live copy (CS-01)") {
+            let fm = FileManager.default
+            let home = URL(fileURLWithPath: "/tmp/clearspace-dup-trash-\(UUID().uuidString)")
+            let trashDir = home.appendingPathComponent(".Trash")
+            let docsDir = home.appendingPathComponent("Documents/Subfolder/LongName")
+            try fm.createDirectory(at: trashDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+            let payload = Data(repeating: 0x42, count: 24_576)
+            let trashedURL = trashDir.appendingPathComponent("a.bin")
+            let liveURL = docsDir.appendingPathComponent("live-copy.bin")
+            try payload.write(to: trashedURL)
+            try payload.write(to: liveURL)
+            // Make trashed copy older AND shorter path than the live copy.
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000)], ofItemAtPath: trashedURL.path)
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 2_000)], ofItemAtPath: liveURL.path)
+
+            let scan = try await DiskScanner().scan(rootURL: home)
+            let report = try await DuplicateDetector().findDuplicates(
+                in: scan.rootNode,
+                options: DuplicateScanOptions(minFileSizeBytes: 10_000)
+            )
+            runner.expectEqual(report.groups.count, 0, "Trashed copy must be excluded from duplicate detection")
+            runner.expectEqual(report.totalDuplicateFiles, 0)
+        }
+
+        await runner.test("DuplicateDetector: respects cancellation promptly (CS-06)") {
+            let fm = FileManager.default
+            let root = URL(fileURLWithPath: "/tmp/clearspace-dup-cancel-\(UUID().uuidString)")
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            let payload = Data(repeating: 0x5E, count: 65_536)
+            for idx in 0..<25 {
+                try payload.write(to: root.appendingPathComponent("f\(idx).bin"))
+            }
+            let scan = try await DiskScanner().scan(rootURL: root)
+            let task = Task.detached {
+                try await DuplicateDetector().findDuplicates(
+                    in: scan.rootNode,
+                    options: DuplicateScanOptions(minFileSizeBytes: 10_000)
+                )
+            }
+            task.cancel()
+            do {
+                _ = try await task.value
+                runner.fail("Expected CancellationError when duplicate scan is cancelled")
+            } catch is CancellationError {
+                // Expected
+            }
+        }
     }
 }

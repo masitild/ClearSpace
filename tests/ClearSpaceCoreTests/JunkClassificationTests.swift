@@ -57,11 +57,42 @@ enum JunkClassificationTests {
                 ("/Applications/Safari.app", true),
                 ("/System/Library/CoreServices/Finder.app", true),
                 ("/usr/local/lib/debug.log", false),
+                ("/Applications/MyApp.app/Contents/Resources/backup.bak", false),
+                ("/Applications/MyApp.app/Contents/.DS_Store", false),
+                ("/Users/testuser/Pictures/Photos Library.photoslibrary/database/store.log", false),
+                ("/Library/Frameworks/Sample.framework/Versions/A/temp.tmp", false),
             ]
             for (path, isDir) in normalFiles {
                 let result = JunkClassifier.classify(url: URL(fileURLWithPath: path), isDirectory: isDir, sizeBytes: 10_000)
                 runner.expect(result == nil, "Expected \(path) NOT to be flagged as junk")
             }
+        }
+
+        await runner.test("JunkClassifier: personal .bak/.old/.log/.tmp outside caches are Review Recommended, not Safe Cache (CS-04)") {
+            let reviewPaths = [
+                "/Users/testuser/Documents/database.bak",
+                "/Users/testuser/Documents/notes.old",
+                "/Users/testuser/Projects/app.log",
+                "/Users/testuser/Documents/draft.tmp",
+            ]
+            for path in reviewPaths {
+                let result = JunkClassifier.classify(url: URL(fileURLWithPath: path), isDirectory: false, sizeBytes: 10_000)
+                runner.expectEqual(result?.safety, .reviewRecommended, "Expected \(path) to require review, not Safe Cache")
+            }
+
+            let safeCacheTemp = JunkClassifier.classify(
+                url: URL(fileURLWithPath: "/Users/testuser/Library/Caches/com.app/temp.tmp"),
+                isDirectory: false,
+                sizeBytes: 10_000
+            )
+            runner.expectEqual(safeCacheTemp?.safety, .highConfidenceSafe)
+
+            let safeLog = JunkClassifier.classify(
+                url: URL(fileURLWithPath: "/Users/testuser/Library/Logs/app.log"),
+                isDirectory: false,
+                sizeBytes: 10_000
+            )
+            runner.expectEqual(safeLog?.safety, .highConfidenceSafe)
         }
     }
 }

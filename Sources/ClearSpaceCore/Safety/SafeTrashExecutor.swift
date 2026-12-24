@@ -26,8 +26,26 @@ public struct TrashExecutionResult: Sendable {
     }
 }
 
+public enum SafeTrashExecutionError: Error, LocalizedError, Sendable, Equatable {
+    case containsCloudContent(target: URL, cloudItem: URL)
+    case keptDuplicateMissingOrModified(url: URL)
+    case keptDuplicateInTargets(url: URL)
+
+    public var errorDescription: String? {
+        switch self {
+        case .containsCloudContent(let target, let cloudItem):
+            return "Blocked: '\(target.lastPathComponent)' contains synced cloud content or an un-downloaded placeholder ('\(cloudItem.path)'). Move or inspect cloud files separately."
+        case .keptDuplicateMissingOrModified(let url):
+            return "Blocked: the kept duplicate copy ('\(url.path)') is missing or no longer matches the recorded SHA-256 hash. Please rescan duplicates."
+        case .keptDuplicateInTargets(let url):
+            return "Blocked: refusing to trash the designated kept duplicate copy ('\(url.path)')."
+        }
+    }
+}
+
 /// The ONLY file in `Sources/` permitted to invoke macOS `FileManager.trashItem`.
-/// Every execution is strictly gated by `SafetyGuard.authorizeMoveToTrash(_:)`.
+/// Every execution is strictly gated by `SafetyGuard.authorizeMoveToTrash(_:)`,
+/// optional kept-duplicate SHA-256 verification, and cloud-content refusal.
 /// Contains ZERO permanent deletion APIs (`removeItem`, `unlink`, `rmdir`, `truncate`).
 public enum SafeTrashExecutor {
     public typealias TrashOperation = @Sendable (URL) throws -> URL?
@@ -41,11 +59,55 @@ public enum SafeTrashExecutor {
     public static func execute(
         request: DeletionRequest,
         itemSizes: [Int64] = [],
+        keepConstraint: DuplicateKeepConstraint? = nil,
         using safetyGuard: SafetyGuard,
         trashOperation: TrashOperation = systemTrashOperation
     ) throws -> TrashExecutionResult {
-        // Gatekeeper: verify protected paths, explicit "WILL DELETE" disclosure, and unlocked mode FIRST.
+        // Gatekeeper 1: verify protected paths, explicit "WILL DELETE" disclosure, and unlocked mode FIRST.
         try safetyGuard.authorizeMoveToTrash(request)
+
+        // Gatekeeper 2 (CS-02): when trashing duplicate extras, verify the kept copy still exists and matches SHA-256.
+        if let keep = keepConstraint {
+            let keepPath = keep.keptURL.standardizedFileURL.path
+            if request.targets.contains(where: { $0.standardizedFileURL.path == keepPath }) {
+                safetyGuard.recordAudit(
+                    SafetyAuditEntry(
+                        action: "moveToTrash",
+                        targetSummary: keep.keptURL.path,
+                        outcome: .blockedStaleDuplicate,
+                        reason: "Blocked: designated kept duplicate copy was included in trash targets."
+                    )
+                )
+                throw SafeTrashExecutionError.keptDuplicateInTargets(url: keep.keptURL)
+            }
+            let verified = (try? DuplicateDetector.verifyKeptCopy(keep)) == true
+            if !verified {
+                safetyGuard.recordAudit(
+                    SafetyAuditEntry(
+                        action: "moveToTrash",
+                        targetSummary: keep.keptURL.path,
+                        outcome: .blockedStaleDuplicate,
+                        reason: "Blocked: kept duplicate copy is missing or its SHA-256 hash changed."
+                    )
+                )
+                throw SafeTrashExecutionError.keptDuplicateMissingOrModified(url: keep.keptURL)
+            }
+        }
+
+        // Gatekeeper 3 (CS-03): refuse to trash any folder containing skipped cloud folders or cloud placeholders.
+        for target in request.targets {
+            if let cloudItem = CloudDriveClassifier.firstCloudItem(in: target) {
+                safetyGuard.recordAudit(
+                    SafetyAuditEntry(
+                        action: "moveToTrash",
+                        targetSummary: target.path,
+                        outcome: .blockedCloudContent,
+                        reason: "Blocked: target contains cloud-synced folder or undownloaded placeholder '\(cloudItem.path)'."
+                    )
+                )
+                throw SafeTrashExecutionError.containsCloudContent(target: target, cloudItem: cloudItem)
+            }
+        }
 
         var succeeded: [TrashItemOutcome] = []
         var failed: [TrashItemOutcome] = []

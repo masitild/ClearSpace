@@ -137,6 +137,38 @@ enum DiskScannerTests {
             let items = AccessPrecheck.inspectStandardLocations(homeDirectory: home.path)
             runner.expect(items.contains { $0.id == "downloads" && $0.status == .accessible })
         }
+
+        await runner.test("DiskScanner: ignores junk inside .app packages and propagates cancellation (CS-04, CS-06)") {
+            let fm = FileManager.default
+            let root = URL(fileURLWithPath: "/tmp/clearspace-pkg-cancel-\(UUID().uuidString)")
+            let appRes = root.appendingPathComponent("Test.app/Contents/Resources")
+            try fm.createDirectory(at: appRes, withIntermediateDirectories: true)
+            try Data(repeating: 0x01, count: 4_096).write(to: appRes.appendingPathComponent("backup.bak"))
+            try Data(repeating: 0x02, count: 4_096).write(to: appRes.appendingPathComponent(".DS_Store"))
+
+            let scan = try await DiskScanner().scan(rootURL: root)
+            let appNode = scan.rootNode.children.first { $0.name == "Test.app" }
+            runner.expectEqual(appNode?.reclaimableSize, 0, "Files inside .app package must not count as reclaimable junk")
+
+            // Verify cancellation reaches detached DiskScanner.scan via withTaskCancellationHandler.
+            let outer = Task {
+                let detached = Task.detached(priority: .userInitiated) {
+                    try await DiskScanner().scan(rootURL: root)
+                }
+                return try await withTaskCancellationHandler {
+                    try await detached.value
+                } onCancel: {
+                    detached.cancel()
+                }
+            }
+            outer.cancel()
+            do {
+                _ = try await outer.value
+                runner.fail("Expected CancellationError when outer task is cancelled")
+            } catch is CancellationError {
+                // Expected
+            }
+        }
     }
 
     private static func createFixtureDirectory() throws -> URL {

@@ -71,6 +71,11 @@ public struct JunkClassifier {
         "/bin/",
         "/sbin/",
     ]
+    private static let packageExtensions: Set<String> = [
+        "app", "framework", "bundle", "kext", "plugin", "appex", "xpc",
+        "xcodeproj", "xcworkspace", "playground", "photoslibrary",
+        "musiclibrary", "tvlibrary", "fcpbundle", "vmwarevm", "parallels",
+    ]
     private static let logExtensions: Set<String> = ["log", "crash", "diag", "ips"]
     private static let installerExtensions: Set<String> = ["dmg", "pkg", "mpkg", "iso", "xip"]
     private static let metadataNames: Set<String> = [".ds_store", "thumbs.db", "desktop.ini"]
@@ -81,22 +86,70 @@ public struct JunkClassifier {
         "deriveddata", "__pycache__", ".pytest_cache", ".mypy_cache",
     ]
 
+    private static func isInsideOrIsPackage(components: [String], isDirectory: Bool) -> Bool {
+        let ancestorCount = isDirectory ? components.count : max(0, components.count - 1)
+        for index in 0..<ancestorCount {
+            let component = components[index]
+            if let dot = component.lastIndex(of: ".") {
+                let ext = String(component[component.index(after: dot)...])
+                if packageExtensions.contains(ext) {
+                    // Cache/log folders are frequently named after reverse-DNS bundle IDs (e.g. `com.app`).
+                    // Real `.app` bundles contain `Contents/` (and DiskScanner also passes `insidePackage: true`).
+                    if ext == "app", index > 0 {
+                        let parent = components[index - 1]
+                        let next = (index + 1 < components.count) ? components[index + 1] : ""
+                        if (parent == "caches" || parent == "logs") && next != "contents" {
+                            continue
+                        }
+                    }
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func isKnownLogPath(_ pathLower: String) -> Bool {
+        pathLower.contains("/library/logs/")
+            || pathLower.contains("/crashreporter/")
+            || pathLower.contains("/diagnosticreports/")
+            || pathLower.contains("/var/log/")
+            || pathLower.contains("/private/var/log/")
+    }
+
+    private static func isKnownCachePath(_ pathLower: String) -> Bool {
+        pathLower.contains("/library/caches/")
+            || pathLower.contains("/data/library/caches/")
+            || pathLower.contains("/.cache/")
+            || pathLower.contains("/caches/homebrew/")
+            || pathLower.contains("/caches/pip/")
+            || pathLower.contains("/.npm/_cacache/")
+            || pathLower.contains("/library/developer/xcode/deriveddata/")
+            || pathLower.contains("/library/developer/coresimulator/caches/")
+            || pathLower.contains("/.gradle/caches/")
+    }
+
     public static func classify(
         url: URL,
         isDirectory: Bool,
-        sizeBytes: Int64
+        sizeBytes: Int64,
+        insidePackage: Bool = false
     ) -> JunkClassification? {
+        if insidePackage {
+            return nil
+        }
+
         let normalizedPath = (url.path as NSString).standardizingPath
         let pathLower = normalizedPath.lowercased()
         let components = normalizedPath.split(separator: "/").map { String($0).lowercased() }
         let fileName = url.lastPathComponent.lowercased()
         let ext = url.pathExtension.lowercased()
 
-        // Never classify core OS paths or .app bundles as junk.
+        // Never classify core OS paths, macOS bundles, or files inside bundles as junk.
         for prefix in protectedPrefixes where pathLower.hasPrefix(prefix) {
             return nil
         }
-        if ext == "app" && isDirectory {
+        if isInsideOrIsPackage(components: components, isDirectory: isDirectory) {
             return nil
         }
 
@@ -211,17 +264,21 @@ public struct JunkClassifier {
         }
 
         // 4. Logs & crash reports
-        if !isDirectory && (
-            pathLower.contains("/library/logs/")
-                || pathLower.contains("/crashreporter/")
-                || pathLower.contains("/diagnosticreports/")
-                || logExtensions.contains(ext)
-        ) {
-            return JunkClassification(
-                category: .logsAndDiagnostics,
-                safety: .highConfidenceSafe,
-                reason: "Application log or diagnostic crash report"
-            )
+        if !isDirectory {
+            if isKnownLogPath(pathLower) {
+                return JunkClassification(
+                    category: .logsAndDiagnostics,
+                    safety: .highConfidenceSafe,
+                    reason: "Application log or diagnostic crash report"
+                )
+            }
+            if logExtensions.contains(ext) {
+                return JunkClassification(
+                    category: .logsAndDiagnostics,
+                    safety: .reviewRecommended,
+                    reason: "Log or diagnostic file outside standard system log folders — verify before removing"
+                )
+            }
         }
 
         // 5. Installers & disk images
@@ -234,16 +291,28 @@ public struct JunkClassifier {
         }
 
         // 6. Temp files & OS metadata clutter
-        if !isDirectory && (
-            metadataNames.contains(fileName)
-                || fileName.hasPrefix("._")
-                || tempExtensions.contains(ext)
-        ) {
-            return JunkClassification(
-                category: .tempAndMetadata,
-                safety: .highConfidenceSafe,
-                reason: "Temporary file or OS metadata clutter"
-            )
+        if !isDirectory {
+            if metadataNames.contains(fileName) || fileName.hasPrefix("._") {
+                return JunkClassification(
+                    category: .tempAndMetadata,
+                    safety: .highConfidenceSafe,
+                    reason: "OS metadata clutter"
+                )
+            }
+            if tempExtensions.contains(ext) {
+                if isKnownCachePath(pathLower) {
+                    return JunkClassification(
+                        category: .tempAndMetadata,
+                        safety: .highConfidenceSafe,
+                        reason: "Temporary file inside cache folder"
+                    )
+                }
+                return JunkClassification(
+                    category: .tempAndMetadata,
+                    safety: .reviewRecommended,
+                    reason: "Backup or temporary file outside cache folders — verify before removing"
+                )
+            }
         }
 
         return nil

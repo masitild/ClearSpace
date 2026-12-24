@@ -71,20 +71,33 @@ struct DuplicatesView: View {
     }
 
     private var headerControlsCard: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "lock.shield.fill")
+        let unlocked = viewModel.isCleanupModeUnlocked
+        return HStack(spacing: 14) {
+            Image(systemName: unlocked ? "exclamationmark.shield.fill" : "lock.shield.fill")
                 .font(.title2)
-                .foregroundStyle(.green)
+                .foregroundStyle(unlocked ? .orange : .green)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Duplicate File Detection (Read-Only)")
+                Text(unlocked ? "Duplicate File Detection — Cleanup Mode (Move to Trash)" : "Duplicate File Detection (Read-Only)")
                     .font(.headline)
-                Text("Finds exact SHA-256 matches without modifying or deleting any file. Hardlinks sharing the same disk data are skipped.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(
+                    unlocked
+                        ? "Exact SHA-256 matches excluding Trash. Keeping the oldest copy is re-verified before moving extras to Trash."
+                        : "Finds exact SHA-256 matches without modifying or deleting any file. Trash and hardlinks are excluded."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
 
             Spacer()
+
+            if unlocked {
+                Button("Lock Read-Only") {
+                    viewModel.lockReadOnlyMode()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
 
             Picker("Min Size", selection: $viewModel.duplicateMinSizeBytes) {
                 ForEach(thresholdOptions, id: \.bytes) { opt in
@@ -218,11 +231,13 @@ struct DuplicatesView: View {
                 .buttonStyle(.plain)
 
                 if viewModel.isCleanupModeUnlocked && group.files.count > 1 {
+                    let kept = group.files[0]
                     let extras = Array(group.files.dropFirst())
                     Button {
                         viewModel.requestMoveToTrash(
                             nodes: extras,
-                            title: "Trash \(extras.count) Extra Copies (Keep Oldest)"
+                            title: "Trash \(extras.count) Extra Copies (Keep Oldest)",
+                            keepConstraint: DuplicateKeepConstraint(keptURL: kept.url, expectedSHA256: group.sha256)
                         )
                     } label: {
                         Label("Trash Extras…", systemImage: "trash")
@@ -231,7 +246,7 @@ struct DuplicatesView: View {
                     .buttonStyle(.bordered)
                     .tint(.red)
                     .controlSize(.small)
-                    .help("Moves duplicate copies to Trash while keeping the oldest copy.")
+                    .help("Moves duplicate copies to Trash while keeping and verifying the oldest copy.")
                 }
             }
             .padding(12)

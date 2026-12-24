@@ -2,7 +2,11 @@
   "mcpServers": {
     "clearspace": {
       "command": "/path/to/ClearSpace/build/ClearSpaceMCP",
-      "args": []
+      "args": [],
+      "env": {
+        "CLEARSPACE_MCP_SHARE_APP_SNAPSHOTS": "0",
+        "CLEARSPACE_MCP_MAX_SNAPSHOT_AGE_SECONDS": "3600"
+      }
     }
   }
 }

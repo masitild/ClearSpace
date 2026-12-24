@@ -93,8 +93,19 @@ public struct DuplicateReport: Sendable {
     }
 }
 
+public struct DuplicateKeepConstraint: Sendable, Equatable {
+    public let keptURL: URL
+    public let expectedSHA256: String
+
+    public init(keptURL: URL, expectedSHA256: String) {
+        self.keptURL = keptURL.standardizedFileURL
+        self.expectedSHA256 = expectedSHA256.lowercased()
+    }
+}
+
 /// Strictly read-only, 3-stage duplicate file detector using CryptoKit SHA-256:
 /// 1) Group by exact logical byte size + deduplicate hardlinks (same physical inode)
+///    while excluding `.Trash` / `.Trashes` so trashed files are never kept over live copies
 /// 2) Partial hash (first 4 KB + last 4 KB)
 /// 3) Full streaming SHA-256 (64 KB chunks, constant memory)
 public final class DuplicateDetector: Sendable {
@@ -113,7 +124,7 @@ public final class DuplicateDetector: Sendable {
         // Stage 1: Group candidate files by exact logical size.
         onProgress?(DuplicateScanProgress(stage: "Grouping files by size…"))
         var bySize: [Int64: [DiskNode]] = [:]
-        collectCandidates(
+        try collectCandidates(
             from: root,
             minSize: options.minFileSizeBytes,
             skipInsidePackages: options.skipInsidePackages,
@@ -168,7 +179,7 @@ public final class DuplicateDetector: Sendable {
                         )
                     )
                 }
-                guard let hash = Self.partialSHA256(url: node.url, logicalSize: node.logicalSize) else {
+                guard let hash = try Self.partialSHA256(url: node.url, logicalSize: node.logicalSize) else {
                     continue
                 }
                 byPartial[hash, default: []].append(node)
@@ -269,7 +280,11 @@ public final class DuplicateDetector: Sendable {
         skipInsidePackages: Bool,
         isRoot: Bool,
         into buckets: inout [Int64: [DiskNode]]
-    ) {
+    ) throws {
+        try Task.checkCancellation()
+        if Self.isInsideTrash(node.url) {
+            return
+        }
         if !isRoot && skipInsidePackages && node.isPackage {
             return
         }
@@ -282,7 +297,7 @@ public final class DuplicateDetector: Sendable {
             return
         }
         for child in node.children {
-            collectCandidates(
+            try collectCandidates(
                 from: child,
                 minSize: minSize,
                 skipInsidePackages: skipInsidePackages,
@@ -292,12 +307,42 @@ public final class DuplicateDetector: Sendable {
         }
     }
 
+    /// Re-verifies that the copy designated to be kept still exists locally and matches the expected SHA-256.
+    public static func verifyKeptCopy(_ constraint: DuplicateKeepConstraint) throws -> Bool {
+        let keptURL = constraint.keptURL.standardizedFileURL
+        guard !isInsideTrash(keptURL) else {
+            return false
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: keptURL.path, isDirectory: &isDir), !isDir.boolValue else {
+            return false
+        }
+        guard !isCloudPlaceholder(keptURL) else {
+            return false
+        }
+        guard let currentHash = try fullSHA256(url: keptURL) else {
+            return false
+        }
+        return currentHash.lowercased() == constraint.expectedSHA256.lowercased()
+    }
+
+    private static func isInsideTrash(_ url: URL) -> Bool {
+        for component in url.standardizedFileURL.pathComponents {
+            let lower = component.lowercased()
+            if lower == ".trash" || lower == ".trashes" {
+                return true
+            }
+        }
+        return false
+    }
+
     private static func isCloudPlaceholder(_ url: URL) -> Bool {
         let vals = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
         return CloudDriveClassifier.isCloudOnlyPlaceholder(values: vals)
     }
 
-    private static func partialSHA256(url: URL, logicalSize: Int64) -> String? {
+    private static func partialSHA256(url: URL, logicalSize: Int64) throws -> String? {
+        try Task.checkCancellation()
         if isCloudPlaceholder(url) {
             return nil
         }
@@ -313,6 +358,7 @@ public final class DuplicateDetector: Sendable {
         hasher.update(data: head)
 
         if logicalSize > Int64(partialChunkSize * 2) {
+            try Task.checkCancellation()
             let tailOffset = UInt64(logicalSize - Int64(partialChunkSize))
             if (try? handle.seek(toOffset: tailOffset)) != nil,
                let tail = try? handle.read(upToCount: partialChunkSize)

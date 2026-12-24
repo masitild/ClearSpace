@@ -8,6 +8,23 @@ struct PendingTrashBatch: Identifiable {
     let totalBytes: Int64
     let skippedProtectedCount: Int
     let disclosureStatement: String
+    let keepConstraint: DuplicateKeepConstraint?
+
+    init(
+        title: String,
+        nodes: [DiskNode],
+        totalBytes: Int64,
+        skippedProtectedCount: Int,
+        disclosureStatement: String,
+        keepConstraint: DuplicateKeepConstraint? = nil
+    ) {
+        self.title = title
+        self.nodes = nodes
+        self.totalBytes = totalBytes
+        self.skippedProtectedCount = skippedProtectedCount
+        self.disclosureStatement = disclosureStatement
+        self.keepConstraint = keepConstraint
+    }
 }
 
 struct TrashConfirmationSheet: View {
@@ -34,6 +51,21 @@ struct TrashConfirmationSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+            }
+
+            if let keep = batch.keepConstraint {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .foregroundStyle(.green)
+                    Text("Keeping verified copy (SHA-256 re-checked before moving extras): \(keep.keptURL.path)")
+                        .font(.caption2.monospaced())
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.green.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
             }
 
             if batch.skippedProtectedCount > 0 {

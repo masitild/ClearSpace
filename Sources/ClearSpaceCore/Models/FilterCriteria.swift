@@ -112,15 +112,17 @@ public struct FilterCriteria: Equatable, Sendable {
 
     public var effectiveMinBytes: Int64? {
         if sizePreset == .custom {
-            guard let minMB = customMinMB, minMB > 0 else { return nil }
-            return Int64(minMB * 1_000_000.0)
+            guard let minMB = customMinMB, minMB.isFinite, minMB > 0 else { return nil }
+            let clamped = min(minMB * 1_000_000.0, Double(Int64.max / 2))
+            return Int64(clamped)
         }
         return sizePreset.minimumBytes
     }
 
     public var effectiveMaxBytes: Int64? {
-        guard sizePreset == .custom, let maxMB = customMaxMB, maxMB > 0 else { return nil }
-        return Int64(maxMB * 1_000_000.0)
+        guard sizePreset == .custom, let maxMB = customMaxMB, maxMB.isFinite, maxMB > 0 else { return nil }
+        let clamped = min(maxMB * 1_000_000.0, Double(Int64.max / 2))
+        return Int64(clamped)
     }
 
     public var normalizedExtensions: Set<String> {

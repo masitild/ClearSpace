@@ -1,4 +1,9 @@
+import Darwin
 import Foundation
+
+// Call BSD flock(2) directly because Darwin.flock resolves to `struct flock` in Swift.
+@_silgen_name("flock")
+private func safetyFlock(_ fd: Int32, _ operation: Int32) -> Int32
 
 public enum SafetyMode: String, Sendable, CaseIterable {
     case readOnlyLocked = "Read-Only (Locked)"
@@ -9,6 +14,8 @@ public enum SafetyOutcome: String, Sendable, Codable {
     case blockedReadOnly
     case blockedProtectedPath
     case blockedMissingDisclosure
+    case blockedCloudContent
+    case blockedStaleDuplicate
     case modeChanged
     case authorizedMoveToTrash
     case movedToTrash
@@ -109,13 +116,15 @@ public struct ReadOnlyPhaseHook: DeletionSafetyHook {
 
 public struct ProtectedSystemPathHook: DeletionSafetyHook {
     public let name = "Protected System Path Guard"
-    public let summary = "Always blocks OS roots, system folders, user home/Library/Documents/Desktop/Downloads roots, and safety hook files — even in Cleanup Mode."
+    public let summary = "Always blocks OS roots, system folders, sensitive user directories (.ssh, Keychains, Mail, Application Support, Pictures/Movies/Music), other users' home folders, and safety hook files — even in Cleanup Mode."
 
+    private let normalizedHome: String
     private let protectedExactPaths: Set<String>
     private let protectedPrefixes: [String]
 
     public init(homeDirectory: String = NSHomeDirectory()) {
         let normalizedHome = Self.normalizePath(homeDirectory)
+        self.normalizedHome = normalizedHome
         self.protectedExactPaths = Set([
             "/",
             "/Applications",
@@ -123,9 +132,13 @@ public struct ProtectedSystemPathHook: DeletionSafetyHook {
             "/Users",
             normalizedHome,
             Self.normalizePath(normalizedHome + "/Library"),
+            Self.normalizePath(normalizedHome + "/Library/Application Support"),
             Self.normalizePath(normalizedHome + "/Documents"),
             Self.normalizePath(normalizedHome + "/Desktop"),
             Self.normalizePath(normalizedHome + "/Downloads"),
+            Self.normalizePath(normalizedHome + "/Pictures"),
+            Self.normalizePath(normalizedHome + "/Movies"),
+            Self.normalizePath(normalizedHome + "/Music"),
         ])
         self.protectedPrefixes = [
             "/System",
@@ -136,16 +149,40 @@ public struct ProtectedSystemPathHook: DeletionSafetyHook {
             "/var",
             "/private",
             "/Library/Apple",
+            Self.normalizePath(normalizedHome + "/.ssh"),
+            Self.normalizePath(normalizedHome + "/.gnupg"),
+            Self.normalizePath(normalizedHome + "/.aws"),
+            Self.normalizePath(normalizedHome + "/Library/Keychains"),
+            Self.normalizePath(normalizedHome + "/Library/Mail"),
+            Self.normalizePath(normalizedHome + "/Library/Messages"),
+            Self.normalizePath(normalizedHome + "/Library/Calendars"),
+            Self.normalizePath(normalizedHome + "/Library/Contacts"),
+            Self.normalizePath(normalizedHome + "/Library/Passwords"),
         ]
     }
 
     public func isProtected(_ url: URL) -> Bool {
-        let path = Self.normalizePath(url.path)
+        let rawPath = Self.normalizePath(url.path)
+        let resolvedPath = Self.normalizePath(url.resolvingSymlinksInPath().path)
+        return isProtectedNormalized(rawPath) || isProtectedNormalized(resolvedPath)
+    }
+
+    private func isProtectedNormalized(_ path: String) -> Bool {
         if protectedExactPaths.contains(path) {
             return true
         }
         for prefix in protectedPrefixes {
             if path == prefix || path.hasPrefix(prefix + "/") {
+                return true
+            }
+        }
+        // Protect other users' home folders under /Users/.
+        if path.hasPrefix("/Users/") {
+            if normalizedHome.hasPrefix("/Users/") {
+                if path != normalizedHome && !path.hasPrefix(normalizedHome + "/") {
+                    return true
+                }
+            } else {
                 return true
             }
         }
@@ -212,8 +249,11 @@ public struct ExplicitDisclosureHook: DeletionSafetyHook {
 /// Thread-safe, append-only safety guard coordinating all in-app safety hooks.
 /// Always initializes in `.readOnlyLocked` mode; Phase 2 permits opt-in **Move to Trash**
 /// ONLY when unlocked explicitly for the current session and confirmed with a "WILL DELETE" disclosure.
+/// When initialized with `auditLogURL`, audit entries are appended to a JSONL file using `flock`
+/// so Trash history persists across restarts and can be inspected by `ClearSpaceMCP`.
 public final class SafetyGuard: @unchecked Sendable {
     public let activeHooks: [any DeletionSafetyHook]
+    public let auditLogURL: URL?
 
     private let lock = NSLock()
     private var currentMode: SafetyMode = .readOnlyLocked
@@ -221,14 +261,36 @@ public final class SafetyGuard: @unchecked Sendable {
     private let protectedPathHook: ProtectedSystemPathHook
     private let explicitDisclosureHook = ExplicitDisclosureHook()
 
-    public init(homeDirectory: String = NSHomeDirectory()) {
+    public static func defaultAppSupportDirectoryURL() -> URL {
+        if let customDir = ProcessInfo.processInfo.environment["CLEARSPACE_APP_SUPPORT_DIR"], !customDir.isEmpty {
+            let expanded = (customDir as NSString).expandingTildeInPath
+            return URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+        }
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return base.appendingPathComponent("ClearSpace", isDirectory: true).standardizedFileURL
+    }
+
+    public static func defaultAuditLogURL() -> URL {
+        if let customPath = ProcessInfo.processInfo.environment["CLEARSPACE_AUDIT_LOG_PATH"], !customPath.isEmpty {
+            let expanded = (customPath as NSString).expandingTildeInPath
+            return URL(fileURLWithPath: expanded).standardizedFileURL
+        }
+        return defaultAppSupportDirectoryURL().appendingPathComponent("safety-audit.jsonl")
+    }
+
+    public init(homeDirectory: String = NSHomeDirectory(), auditLogURL: URL? = nil) {
         let pathHook = ProtectedSystemPathHook(homeDirectory: homeDirectory)
         self.protectedPathHook = pathHook
+        self.auditLogURL = auditLogURL?.standardizedFileURL
         self.activeHooks = [
             pathHook,
             explicitDisclosureHook,
             ReadOnlyPhaseHook(mode: .readOnlyLocked),
         ]
+        if let url = self.auditLogURL {
+            self.entries = Self.loadPersistedEntries(from: url)
+        }
     }
 
     public var mode: SafetyMode {
@@ -244,6 +306,12 @@ public final class SafetyGuard: @unchecked Sendable {
     public var auditLog: [SafetyAuditEntry] {
         lock.lock()
         defer { lock.unlock() }
+        if let url = auditLogURL {
+            let persisted = Self.loadPersistedEntries(from: url)
+            if !persisted.isEmpty {
+                return persisted
+            }
+        }
         return entries
     }
 
@@ -254,29 +322,35 @@ public final class SafetyGuard: @unchecked Sendable {
     public func unlockMoveToTrashMode() {
         lock.lock()
         currentMode = .moveToTrashUnlocked
-        entries.append(
-            SafetyAuditEntry(
-                action: "modeChange",
-                targetSummary: "Session safety mode",
-                outcome: .modeChanged,
-                reason: "User unlocked Cleanup Mode (Move to Trash only; resets to Read-Only on restart)."
-            )
+        let entry = SafetyAuditEntry(
+            action: "modeChange",
+            targetSummary: "Session safety mode",
+            outcome: .modeChanged,
+            reason: "User unlocked Cleanup Mode (Move to Trash only; resets to Read-Only on restart)."
         )
+        entries.append(entry)
+        let logURL = auditLogURL
         lock.unlock()
+        if let logURL {
+            Self.appendPersistedEntry(entry, to: logURL)
+        }
     }
 
     public func lockReadOnlyMode() {
         lock.lock()
         currentMode = .readOnlyLocked
-        entries.append(
-            SafetyAuditEntry(
-                action: "modeChange",
-                targetSummary: "Session safety mode",
-                outcome: .modeChanged,
-                reason: "Locked back to Read-Only Safe Mode."
-            )
+        let entry = SafetyAuditEntry(
+            action: "modeChange",
+            targetSummary: "Session safety mode",
+            outcome: .modeChanged,
+            reason: "Locked back to Read-Only Safe Mode."
         )
+        entries.append(entry)
+        let logURL = auditLogURL
         lock.unlock()
+        if let logURL {
+            Self.appendPersistedEntry(entry, to: logURL)
+        }
     }
 
     /// Evaluates every active hook (protected paths, explicit "WILL DELETE" disclosure, and mode lock).
@@ -334,8 +408,72 @@ public final class SafetyGuard: @unchecked Sendable {
 
     func recordAudit(_ entry: SafetyAuditEntry) {
         lock.lock()
-        defer { lock.unlock() }
         entries.append(entry)
+        let logURL = auditLogURL
+        lock.unlock()
+        if let logURL {
+            Self.appendPersistedEntry(entry, to: logURL)
+        }
+    }
+
+    private static func loadPersistedEntries(from url: URL) -> [SafetyAuditEntry] {
+        let fd = Darwin.open(url.path, O_RDONLY)
+        guard fd >= 0 else { return [] }
+        defer {
+            _ = safetyFlock(fd, LOCK_UN)
+            Darwin.close(fd)
+        }
+        guard safetyFlock(fd, LOCK_SH) == 0 else { return [] }
+
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        guard let data = try? handle.readToEnd(), !data.isEmpty,
+              let text = String(data: data, encoding: .utf8)
+        else {
+            return []
+        }
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        var loaded: [SafetyAuditEntry] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let lineData = line.data(using: .utf8),
+                  let entry = try? decoder.decode(SafetyAuditEntry.self, from: lineData)
+            else {
+                continue
+            }
+            loaded.append(entry)
+        }
+        return loaded
+    }
+
+    private static func appendPersistedEntry(_ entry: SafetyAuditEntry, to url: URL) {
+        let parent = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard var lineData = try? encoder.encode(entry) else { return }
+        lineData.append(0x0A) // newline
+
+        let fd = Darwin.open(url.path, O_CREAT | O_APPEND | O_WRONLY, 0o600)
+        guard fd >= 0 else { return }
+        defer {
+            _ = safetyFlock(fd, LOCK_UN)
+            Darwin.close(fd)
+        }
+        guard safetyFlock(fd, LOCK_EX) == 0 else { return }
+
+        lineData.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            var totalWritten = 0
+            while totalWritten < rawBuffer.count {
+                let wrote = Darwin.write(fd, base.advanced(by: totalWritten), rawBuffer.count - totalWritten)
+                if wrote <= 0 {
+                    break
+                }
+                totalWritten += wrote
+            }
+        }
     }
 
     private func summarizeTargets(_ targets: [URL]) -> String {

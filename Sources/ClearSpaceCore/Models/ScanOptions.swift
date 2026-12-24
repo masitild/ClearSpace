@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct ScanOptions: Sendable, Equatable, Codable {
@@ -70,5 +71,49 @@ public enum CloudDriveClassifier {
         guard let values else { return false }
         return (values.isUbiquitousItem ?? false)
             && values.ubiquitousItemDownloadingStatus == .notDownloaded
+    }
+
+    /// Returns the first cloud-sync directory or un-downloaded cloud placeholder at or inside `url`,
+    /// without following symlinks into external folders. Used before Trash confirmation so skipped
+    /// cloud items are never silently trashed with a parent folder.
+    public static func firstCloudItem(in url: URL) -> URL? {
+        let standardized = url.standardizedFileURL
+        if isCloudDriveDirectory(url: standardized) {
+            return standardized
+        }
+        let keys: Set<URLResourceKey> = [
+            .isDirectoryKey,
+            .isSymbolicLinkKey,
+            .isUbiquitousItemKey,
+            .ubiquitousItemDownloadingStatusKey,
+        ]
+        if isCloudOnlyPlaceholder(values: try? standardized.resourceValues(forKeys: keys)) {
+            return standardized
+        }
+
+        var st = stat()
+        guard lstat(standardized.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else {
+            return nil
+        }
+
+        let enumerator = FileManager.default.enumerator(
+            at: standardized,
+            includingPropertiesForKeys: Array(keys),
+            options: []
+        )
+        while let child = enumerator?.nextObject() as? URL {
+            let vals = try? child.resourceValues(forKeys: keys)
+            if vals?.isSymbolicLink == true {
+                enumerator?.skipDescendants()
+                continue
+            }
+            if vals?.isDirectory == true && isCloudDriveDirectory(url: child) {
+                return child
+            }
+            if isCloudOnlyPlaceholder(values: vals) {
+                return child
+            }
+        }
+        return nil
     }
 }

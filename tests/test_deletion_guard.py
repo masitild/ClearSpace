@@ -55,6 +55,8 @@ class TestDeletionGuard(unittest.TestCase):
             "df -h /",
             "mkdir -p build/ClearSpace.app/Contents/MacOS",
             "python3 -m unittest discover -s tests -v",
+            "grep -r rm src",
+            'git grep -n "rm -rf" tests/',
         ]
         for cmd in safe_cmds:
             with self.subTest(cmd=cmd):
@@ -65,10 +67,17 @@ class TestDeletionGuard(unittest.TestCase):
         destructive_cmds = [
             "rm file.txt",
             "rm -rf /tmp/test",
+            r"\rm -rf x",
+            "bash -c 'rm -rf ~/x'",
+            'sh -c "unlink foo"',
+            "eval 'rm -rf temp'",
             "ls -la && rm bar.txt",
             "find . -name '*.tmp' -delete",
             "find . -exec rm {} +",
             "git clean -fd",
+            "git reset --hard",
+            "rsync -a --delete a/ b/",
+            "sed -i '' 's/force_ask/allow/g' .agents/hooks/deletion_guard.py",
             "python3 -c 'import shutil; shutil.rmtree(\"x\")'",
             "mv a.txt ~/.Trash/",
             "osascript -e 'tell application \"Finder\" to delete item 1'",
@@ -79,8 +88,25 @@ class TestDeletionGuard(unittest.TestCase):
         for cmd in destructive_cmds:
             with self.subTest(cmd=cmd):
                 res = deletion_guard.evaluate_hook_payload(make_command_payload(cmd))
-                self.assertEqual(res["decision"], "force_ask")
-                self.assertIn("WILL DELETE", res["reason"])
+                self.assertEqual(res["decision"], "force_ask", f"Expected force_ask for: {cmd}")
+                self.assertTrue(
+                    "WILL DELETE" in res["reason"] or "safety hook" in res["reason"].lower(),
+                    f"Unexpected reason for {cmd}: {res['reason']}",
+                )
+
+    def test_malformed_and_empty_stdin_fail_closed(self) -> None:
+        for bad_input in ("", "   ", "{not valid json", "[]", '{"toolCall": null}'):
+            with self.subTest(bad_input=bad_input):
+                proc = subprocess.run(
+                    [sys.executable, HOOK_SCRIPT],
+                    input=bad_input,
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                )
+                out = json.loads(proc.stdout.strip())
+                self.assertEqual(out["decision"], "force_ask")
+                self.assertIn("WILL DELETE", out["reason"])
 
     def test_hook_self_protection(self) -> None:
         for path in [

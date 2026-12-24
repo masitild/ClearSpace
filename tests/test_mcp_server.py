@@ -12,9 +12,19 @@ MCP_BINARY = os.environ.get(
 
 
 class MCPClient:
-    def __init__(self, binary_path: str, snapshot_dir: str) -> None:
+    def __init__(
+        self,
+        binary_path: str,
+        snapshot_dir: str | None = None,
+        extra_env: dict[str, str] | None = None,
+    ) -> None:
         env = os.environ.copy()
-        env["CLEARSPACE_SNAPSHOT_DIR"] = snapshot_dir
+        if snapshot_dir is not None:
+            env["CLEARSPACE_SNAPSHOT_DIR"] = snapshot_dir
+        else:
+            env.pop("CLEARSPACE_SNAPSHOT_DIR", None)
+        if extra_env:
+            env.update(extra_env)
         self.proc = subprocess.Popen(
             [binary_path],
             stdin=subprocess.PIPE,
@@ -99,6 +109,9 @@ class TestClearSpaceMCPServer(unittest.TestCase):
             {"protocolVersion": "2024-11-05", "clientInfo": {"name": "test", "version": "1.0"}},
         )
         self.assertEqual(init_resp["result"]["serverInfo"]["name"], "clearspace-mcp")
+        with open(os.path.join(REPO_ROOT, "VERSION"), "r", encoding="utf-8") as vf:
+            expected_version = vf.read().strip()
+        self.assertEqual(init_resp["result"]["serverInfo"]["version"], expected_version)
         self.client.send_notification("notifications/initialized")
 
         ping_resp = self.client.request("ping")
@@ -139,6 +152,7 @@ class TestClearSpaceMCPServer(unittest.TestCase):
         scan = self.client.call_tool("scan_directory", {"path": self.fixture_dir})
         self.assertTrue(scan["read_only"])
         self.assertFalse(scan["from_snapshot"])
+        self.assertIn("snapshot_captured_at", scan)
         self.assertEqual(scan["total_files_scanned"], 4)
         self.assertGreater(scan["reclaimable_bytes"], 0)
 
@@ -146,16 +160,26 @@ class TestClearSpaceMCPServer(unittest.TestCase):
             "list_largest_items",
             {"path": self.fixture_dir, "extensions": ["mp4"]},
         )
+        self.assertIn("snapshot_captured_at", videos)
         self.assertEqual(videos["total_matched_count"], 1)
         self.assertEqual(videos["items"][0]["name"], "clip.mp4")
 
         junk = self.client.call_tool("find_not_needed_files", {"path": self.fixture_dir})
+        self.assertIn("snapshot_captured_at", junk)
         self.assertEqual(junk["total_item_count"], 3)
 
         breakdown = self.client.call_tool("get_space_breakdown", {"path": self.fixture_dir})
+        self.assertIn("snapshot_captured_at", breakdown)
         cat_names = {c["category"] for c in breakdown["categories"]}
         self.assertIn("videos", cat_names)
         self.assertIn("installers", cat_names)
+
+        # CS-08: max_age_seconds=0 forces a fresh rescan instead of using cached snapshot.
+        refreshed = self.client.call_tool(
+            "scan_directory",
+            {"path": self.fixture_dir, "max_age_seconds": 0},
+        )
+        self.assertFalse(refreshed["from_snapshot"])
 
         protected = self.client.call_tool("get_safety_status", {"check_path": "/System/Library"})
         self.assertTrue(protected["is_protected_path"])
@@ -187,6 +211,7 @@ class TestClearSpaceMCPServer(unittest.TestCase):
             {"path": self.fixture_dir, "min_size_kb": 100, "force_rescan": True},
         )
         self.assertTrue(dups["read_only"])
+        self.assertIn("snapshot_captured_at", dups)
         self.assertEqual(dups["total_duplicate_groups"], 1)
         self.assertEqual(dups["total_extra_copies"], 1)
         self.assertGreaterEqual(dups["total_wasted_bytes"], 160_000)
@@ -243,9 +268,88 @@ class TestClearSpaceMCPServer(unittest.TestCase):
 
         res = self.client.call_tool("scan_hotspots", {"home_directory": mock_home})
         self.assertTrue(res["read_only"])
+        self.assertIn("snapshot_captured_at", res)
         self.assertEqual(res["total_files_scanned"], 2)
         names = {item["name"] for item in res["top_items"]}
         self.assertEqual(names, {"Downloads", "App & System Caches"})
+
+    def test_app_snapshot_isolation_and_opt_in_sharing(self) -> None:
+        app_support = os.path.join("/tmp", f"clearspace-mcp-appsup-{uuid.uuid4().hex}")
+        app_snaps = os.path.join(app_support, "snapshots")
+        os.makedirs(app_snaps, exist_ok=True)
+
+        # Seed an app snapshot under CLEARSPACE_APP_SUPPORT_DIR/snapshots
+        seed_client = MCPClient(MCP_BINARY, snapshot_dir=app_snaps)
+        seed_client.call_tool("scan_directory", {"path": self.fixture_dir})
+        seed_client.close()
+
+        # Default MCP client must NOT read app snapshots.
+        isolated = MCPClient(
+            MCP_BINARY,
+            snapshot_dir=None,
+            extra_env={"CLEARSPACE_APP_SUPPORT_DIR": app_support},
+        )
+        try:
+            iso_list = isolated.call_tool("list_snapshots")
+            self.assertFalse(iso_list["sharing_app_snapshots"])
+            self.assertEqual(iso_list["count"], 0)
+        finally:
+            isolated.close()
+
+        # Opt-in client with CLEARSPACE_MCP_SHARE_APP_SNAPSHOTS=1 CAN read app snapshots.
+        shared = MCPClient(
+            MCP_BINARY,
+            snapshot_dir=None,
+            extra_env={
+                "CLEARSPACE_APP_SUPPORT_DIR": app_support,
+                "CLEARSPACE_MCP_SHARE_APP_SNAPSHOTS": "1",
+            },
+        )
+        try:
+            shared_list = shared.call_tool("list_snapshots")
+            self.assertTrue(shared_list["sharing_app_snapshots"])
+            self.assertEqual(shared_list["count"], 1)
+        finally:
+            shared.close()
+
+    def test_shared_audit_log_and_numeric_bounds(self) -> None:
+        app_support = os.path.join("/tmp", f"clearspace-mcp-audit-{uuid.uuid4().hex}")
+        os.makedirs(app_support, exist_ok=True)
+        audit_path = os.path.join(app_support, "safety-audit.jsonl")
+        entry = {
+            "id": str(uuid.uuid4()),
+            "timestamp": "2026-12-24T12:00:00Z",
+            "action": "moveToTrash",
+            "targetSummary": "/tmp/example/old.dmg",
+            "outcome": "movedToTrash",
+            "reason": "Moved to Trash (1 MB).",
+        }
+        with open(audit_path, "w", encoding="utf-8") as af:
+            af.write(json.dumps(entry) + "\n")
+
+        client = MCPClient(
+            MCP_BINARY,
+            snapshot_dir=self.snapshot_dir,
+            extra_env={"CLEARSPACE_AUDIT_LOG_PATH": audit_path},
+        )
+        try:
+            safety = client.call_tool("get_safety_status")
+            self.assertEqual(safety["audit_log_count"], 1)
+            self.assertEqual(safety["audit_log"][0]["outcome"], "movedToTrash")
+
+            # CS-12: huge / out-of-range numbers must return clean errors without crashing MCP.
+            for tool, bad_args in (
+                ("find_duplicate_files", {"path": self.fixture_dir, "min_size_kb": 99999999999999999}),
+                ("list_largest_items", {"path": self.fixture_dir, "min_size_mb": 1e300}),
+                ("scan_directory", {"path": self.fixture_dir, "top_items_limit": 99999999999999999999}),
+            ):
+                resp = client.request("tools/call", {"name": tool, "arguments": bad_args})
+                self.assertTrue(resp["result"].get("isError"), f"Expected error for {tool} with {bad_args}")
+
+            # Server must still answer ping after invalid numeric calls.
+            self.assertEqual(client.request("ping")["result"], {})
+        finally:
+            client.close()
 
 
 if __name__ == "__main__":

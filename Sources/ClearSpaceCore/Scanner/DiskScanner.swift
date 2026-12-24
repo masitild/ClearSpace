@@ -149,6 +149,7 @@ public final class DiskScanner: Sendable {
             rootDev: rootDev,
             isScanningSystemRoot: isScanningSystemRoot,
             depth: 0,
+            insidePackage: rootValues?.isPackage ?? false,
             options: options,
             customExclusions: customExclusions,
             state: &state
@@ -299,11 +300,15 @@ public final class DiskScanner: Sendable {
         rootDev: dev_t?,
         isScanningSystemRoot: Bool,
         depth: Int,
+        insidePackage: Bool = false,
         options: ScanOptions,
         customExclusions: Set<String>,
         state: inout MutableScanState
     ) throws -> DiskNode {
         try Task.checkCancellation()
+
+        let dirIsPackage = values?.isPackage ?? false
+        let childInsidePackage = insidePackage || dirIsPackage
 
         // Quick Scan shallow boundary: sum subtree rapidly via POSIX without materializing deeper nodes.
         if let maxDepth = options.maxDepth, depth >= maxDepth {
@@ -315,8 +320,12 @@ public final class DiskScanner: Sendable {
                 customExclusions: customExclusions,
                 state: &state
             )
-            let dirIsPackage = values?.isPackage ?? false
-            let dirJunk = JunkClassifier.classify(url: url, isDirectory: true, sizeBytes: totals.allocated)
+            let dirJunk = JunkClassifier.classify(
+                url: url,
+                isDirectory: true,
+                sizeBytes: totals.allocated,
+                insidePackage: insidePackage
+            )
             let dirReclaimable: Int64 = dirJunk != nil ? totals.allocated : 0
 
             return DiskNode(
@@ -351,17 +360,21 @@ public final class DiskScanner: Sendable {
             if state.inaccessiblePaths.count < 50 {
                 state.inaccessiblePaths.append(url)
             }
-            let isPackage = values?.isPackage ?? false
             return DiskNode(
                 name: url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent,
                 url: url,
                 isDirectory: true,
-                isPackage: isPackage,
+                isPackage: dirIsPackage,
                 allocatedSize: 0,
                 logicalSize: 0,
                 fileCount: 0,
                 modificationDate: values?.contentModificationDate,
-                junkClassification: JunkClassifier.classify(url: url, isDirectory: true, sizeBytes: 0),
+                junkClassification: JunkClassifier.classify(
+                    url: url,
+                    isDirectory: true,
+                    sizeBytes: 0,
+                    insidePackage: insidePackage
+                ),
                 children: []
             )
         }
@@ -431,6 +444,7 @@ public final class DiskScanner: Sendable {
                     rootDev: rootDev,
                     isScanningSystemRoot: isScanningSystemRoot,
                     depth: depth + 1,
+                    insidePackage: childInsidePackage,
                     options: options,
                     customExclusions: customExclusions,
                     state: &state
@@ -446,7 +460,12 @@ public final class DiskScanner: Sendable {
                 }
                 let allocSize = Self.allocatedSize(from: childValues)
                 let logSize = Self.logicalSize(from: childValues, fallback: allocSize)
-                let junk = JunkClassifier.classify(url: childURL, isDirectory: false, sizeBytes: allocSize)
+                let junk = JunkClassifier.classify(
+                    url: childURL,
+                    isDirectory: false,
+                    sizeBytes: allocSize,
+                    insidePackage: childInsidePackage
+                )
                 let fileNode = DiskNode(
                     name: childURL.lastPathComponent,
                     url: childURL,
@@ -474,8 +493,12 @@ public final class DiskScanner: Sendable {
 
         children.sort { $0.allocatedSize > $1.allocatedSize }
 
-        let dirIsPackage = values?.isPackage ?? false
-        let dirJunk = JunkClassifier.classify(url: url, isDirectory: true, sizeBytes: totalAllocated)
+        let dirJunk = JunkClassifier.classify(
+            url: url,
+            isDirectory: true,
+            sizeBytes: totalAllocated,
+            insidePackage: insidePackage
+        )
         let dirReclaimable: Int64 = dirJunk != nil
             ? totalAllocated
             : children.reduce(0) { $0 + $1.reclaimableSize }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ClearSpaceCore
 
@@ -204,6 +205,179 @@ enum SafetyAuditTests {
             guardEngine.lockReadOnlyMode()
             runner.expectEqual(guardEngine.mode, .readOnlyLocked)
             runner.expect(!guardEngine.isDeletionEnabled)
+        }
+
+        await runner.test("SafetyAudit: expanded protected paths cover sensitive user dirs and other homes (CS-05)") {
+            let guardEngine = SafetyGuard(homeDirectory: "/Users/testuser")
+            let mustProtect = [
+                "/Users/testuser/.ssh",
+                "/Users/testuser/.ssh/id_ed25519",
+                "/Users/testuser/.gnupg/pubring.kbx",
+                "/Users/testuser/.aws/credentials",
+                "/Users/testuser/Library/Keychains",
+                "/Users/testuser/Library/Keychains/login.keychain-db",
+                "/Users/testuser/Library/Application Support",
+                "/Users/testuser/Library/Mail",
+                "/Users/testuser/Library/Mail/V10/mbox",
+                "/Users/testuser/Library/Messages/chat.db",
+                "/Users/testuser/Library/Calendars/cal.db",
+                "/Users/testuser/Library/Contacts/addr.db",
+                "/Users/testuser/Library/Passwords/db",
+                "/Users/testuser/Pictures",
+                "/Users/testuser/Movies",
+                "/Users/testuser/Music",
+                "/Users/otheruser",
+                "/Users/otheruser/Documents/secret.txt",
+            ]
+            for path in mustProtect {
+                runner.expect(guardEngine.isProtectedPath(URL(fileURLWithPath: path)), "Expected \(path) to be protected")
+            }
+            // Non-root items inside Downloads/Caches remain allowed for explicit user-confirmed Trash.
+            runner.expect(!guardEngine.isProtectedPath(URL(fileURLWithPath: "/Users/testuser/Downloads/old-installer.dmg")))
+            runner.expect(!guardEngine.isProtectedPath(URL(fileURLWithPath: "/Users/testuser/Library/Caches/com.example/cache")))
+        }
+
+        await runner.test("SafetyAudit: SafeTrashExecutor refuses duplicate extras when kept copy missing, changed, or targeted (CS-02)") {
+            let fm = FileManager.default
+            let dir = URL(fileURLWithPath: "/tmp/clearspace-keep-\(UUID().uuidString)")
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+
+            let keptURL = dir.appendingPathComponent("kept.bin")
+            let extraURL = dir.appendingPathComponent("extra.bin")
+            let payload = Data(repeating: 0x2A, count: 16_384)
+            try payload.write(to: keptURL)
+            try payload.write(to: extraURL)
+            let expectedHash = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+            let constraint = DuplicateKeepConstraint(keptURL: keptURL, expectedSHA256: expectedHash)
+
+            let guardEngine = SafetyGuard(homeDirectory: "/Users/testuser")
+            guardEngine.unlockMoveToTrashMode()
+            let mockBox = CallBox()
+
+            // Valid kept copy -> allowed
+            let okReq = DeletionRequest(
+                targets: [extraURL],
+                totalBytes: 16_384,
+                explicitDisclosureStatement: "This action WILL DELETE and WILL MOVE TO TRASH 1 item.",
+                userPermissionGranted: true
+            )
+            _ = try SafeTrashExecutor.execute(request: okReq, itemSizes: [16_384], keepConstraint: constraint, using: guardEngine) { url in
+                mockBox.record(url)
+                return url
+            }
+            runner.expectEqual(mockBox.urls.count, 1)
+
+            // Kept copy inside targets -> refused
+            let selfTargetReq = DeletionRequest(
+                targets: [keptURL],
+                totalBytes: 16_384,
+                explicitDisclosureStatement: "This action WILL DELETE and WILL MOVE TO TRASH 1 item.",
+                userPermissionGranted: true
+            )
+            do {
+                _ = try SafeTrashExecutor.execute(request: selfTargetReq, itemSizes: [16_384], keepConstraint: constraint, using: guardEngine) { url in
+                    mockBox.record(url)
+                    return url
+                }
+                runner.fail("Expected keptDuplicateInTargets")
+            } catch SafeTrashExecutionError.keptDuplicateInTargets {
+                // Expected
+            }
+            runner.expectEqual(mockBox.urls.count, 1, "Must not trash kept copy")
+
+            // Kept copy modified -> refused
+            var altered = payload
+            altered[10] = 0xFF
+            try altered.write(to: keptURL)
+            do {
+                _ = try SafeTrashExecutor.execute(request: okReq, itemSizes: [16_384], keepConstraint: constraint, using: guardEngine) { url in
+                    mockBox.record(url)
+                    return url
+                }
+                runner.fail("Expected keptDuplicateMissingOrModified for modified file")
+            } catch SafeTrashExecutionError.keptDuplicateMissingOrModified {
+                // Expected
+            }
+            runner.expectEqual(mockBox.urls.count, 1)
+
+            // Kept copy missing -> refused
+            let missingConstraint = DuplicateKeepConstraint(
+                keptURL: dir.appendingPathComponent("missing.bin"),
+                expectedSHA256: expectedHash
+            )
+            do {
+                _ = try SafeTrashExecutor.execute(request: okReq, itemSizes: [16_384], keepConstraint: missingConstraint, using: guardEngine) { url in
+                    mockBox.record(url)
+                    return url
+                }
+                runner.fail("Expected keptDuplicateMissingOrModified for missing file")
+            } catch SafeTrashExecutionError.keptDuplicateMissingOrModified {
+                // Expected
+            }
+            runner.expectEqual(mockBox.urls.count, 1)
+        }
+
+        await runner.test("SafetyAudit: SafeTrashExecutor refuses folder containing skipped cloud drive (CS-03)") {
+            let fm = FileManager.default
+            let parent = URL(fileURLWithPath: "/tmp/clearspace-cloud-trash-\(UUID().uuidString)")
+            let cloudSub = parent.appendingPathComponent("Dropbox")
+            try fm.createDirectory(at: cloudSub, withIntermediateDirectories: true)
+            try Data(repeating: 0x10, count: 4096).write(to: cloudSub.appendingPathComponent("sync.dat"))
+
+            let guardEngine = SafetyGuard(homeDirectory: "/Users/testuser")
+            guardEngine.unlockMoveToTrashMode()
+            let mockBox = CallBox()
+            let req = DeletionRequest(
+                targets: [parent],
+                totalBytes: 4096,
+                explicitDisclosureStatement: "This action WILL DELETE and WILL MOVE TO TRASH 1 item.",
+                userPermissionGranted: true
+            )
+            do {
+                _ = try SafeTrashExecutor.execute(request: req, itemSizes: [4096], using: guardEngine) { url in
+                    mockBox.record(url)
+                    return url
+                }
+                runner.fail("Expected containsCloudContent error")
+            } catch SafeTrashExecutionError.containsCloudContent {
+                // Expected
+            }
+            runner.expectEqual(mockBox.urls.count, 0, "Folder containing cloud subfolder must NOT be trashed")
+            runner.expect(guardEngine.auditLog.contains { $0.outcome == .blockedCloudContent })
+        }
+
+        await runner.test("SafetyAudit: audit log persists across SafetyGuard instances (CS-11)") {
+            let dir = URL(fileURLWithPath: "/tmp/clearspace-audit-\(UUID().uuidString)")
+            let logURL = dir.appendingPathComponent("safety-audit.jsonl")
+
+            let g1 = SafetyGuard(homeDirectory: "/Users/testuser", auditLogURL: logURL)
+            g1.unlockMoveToTrashMode()
+            let target = URL(fileURLWithPath: "/Users/testuser/Downloads/old.dmg")
+            let req = DeletionRequest(
+                targets: [target],
+                totalBytes: 1024,
+                explicitDisclosureStatement: "This action WILL DELETE and WILL MOVE TO TRASH 1 item.",
+                userPermissionGranted: true
+            )
+            _ = try SafeTrashExecutor.execute(request: req, itemSizes: [1024], using: g1) { url in
+                URL(fileURLWithPath: "/Users/testuser/.Trash/\(url.lastPathComponent)")
+            }
+
+            let g2 = SafetyGuard(homeDirectory: "/Users/testuser", auditLogURL: logURL)
+            let outcomes = g2.auditLog.map(\.outcome)
+            runner.expect(outcomes.contains(.modeChanged), "Persisted log must keep modeChanged")
+            runner.expect(outcomes.contains(.authorizedMoveToTrash), "Persisted log must keep authorizedMoveToTrash")
+            runner.expect(outcomes.contains(.movedToTrash), "Persisted log must keep movedToTrash")
+        }
+
+        await runner.test("SafetyAudit: VERSION file matches ClearSpaceVersion.current (CS-17)") {
+            let projectRoot = URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+            let versionFile = projectRoot.appendingPathComponent("VERSION")
+            let raw = try String(contentsOf: versionFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+            runner.expectEqual(raw, ClearSpaceVersion.current, "VERSION file and ClearSpaceVersion.current must match")
         }
     }
 

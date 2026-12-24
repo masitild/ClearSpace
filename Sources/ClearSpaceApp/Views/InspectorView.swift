@@ -152,20 +152,27 @@ struct InspectorView: View {
 
     private func safetyCard(_ node: DiskNode) -> some View {
         let protected = viewModel.safetyGuard.isProtectedPath(node.url)
+        let unlocked = viewModel.isCleanupModeUnlocked
+        let tint: Color = protected ? .blue : (unlocked ? .orange : .green)
+        let icon = protected ? "shield.lefthalf.filled" : (unlocked ? "exclamationmark.shield.fill" : "lock.shield.fill")
+        let title = protected ? "Protected System Path" : (unlocked ? "Cleanup Mode Unlocked" : "Read-Only Lock Active")
+        let subtitle = protected
+            ? "Blocked by ProtectedSystemPathHook."
+            : (unlocked ? "Move to Trash requires explicit confirmation." : "Nothing can be deleted while locked.")
         return HStack(spacing: 8) {
-            Image(systemName: protected ? "shield.lefthalf.filled" : "lock.shield.fill")
-                .foregroundStyle(protected ? .blue : .green)
+            Image(systemName: icon)
+                .foregroundStyle(tint)
             VStack(alignment: .leading, spacing: 1) {
-                Text(protected ? "Protected System Path" : "Read-Only Lock Active")
+                Text(title)
                     .font(.caption.weight(.semibold))
-                Text(protected ? "Blocked by ProtectedSystemPathHook." : "Nothing will be deleted in Phase 1.")
+                Text(subtitle)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background((protected ? Color.blue : Color.green).opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+        .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func actionsSection(_ node: DiskNode) -> some View {

@@ -215,17 +215,27 @@ struct SidebarView: View {
             ForEach(viewModel.savedSnapshots.prefix(5)) { snap in
                 let isCurrent = viewModel.lastScanURL?.path == snap.rootPath
                 Button {
-                    viewModel.openLocation(url: URL(fileURLWithPath: snap.rootPath))
+                    viewModel.openSnapshot(snap)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "clock.fill")
                             .font(.caption2)
                             .foregroundStyle(isCurrent ? Color.accentColor : .secondary)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(snap.rootName)
-                                .font(.caption.weight(isCurrent ? .semibold : .regular))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
+                            HStack(spacing: 4) {
+                                Text(snap.rootName)
+                                    .font(.caption.weight(isCurrent ? .semibold : .regular))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                if let depth = snap.maxDepth {
+                                    Text("Quick (\(depth))")
+                                        .font(.system(size: 9, weight: .medium))
+                                        .foregroundStyle(.blue)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(Color.blue.opacity(0.12), in: Capsule())
+                                }
+                            }
                             Text("\(ByteFormatting.string(from: snap.totalAllocatedBytes)) · \(snap.capturedAt, style: .relative)")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.tertiary)

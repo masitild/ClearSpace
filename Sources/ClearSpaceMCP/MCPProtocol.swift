@@ -22,18 +22,31 @@ enum JSONValue: Sendable, Equatable {
 
     var intValue: Int? {
         switch self {
-        case .int(let i): return Int(i)
-        case .double(let d): return Int(d)
-        default: return nil
+        case .int(let i):
+            return Int(exactly: i)
+        case .double(let d):
+            guard d.isFinite, d >= Double(Int.min), d < Double(Int.max) else {
+                return nil
+            }
+            return Int(d)
+        default:
+            return nil
+        }
+    }
+
+    var finiteDoubleValue: Double? {
+        switch self {
+        case .double(let d):
+            return d.isFinite ? d : nil
+        case .int(let i):
+            return Double(i)
+        default:
+            return nil
         }
     }
 
     var doubleValue: Double? {
-        switch self {
-        case .double(let d): return d
-        case .int(let i): return Double(i)
-        default: return nil
-        }
+        finiteDoubleValue
     }
 
     var arrayValue: [JSONValue]? {

@@ -1,5 +1,10 @@
 import CryptoKit
+import Darwin
 import Foundation
+
+// Call BSD flock(2) directly because Darwin.flock resolves to `struct flock` in Swift.
+@_silgen_name("flock")
+private func snapshotFlock(_ fd: Int32, _ operation: Int32) -> Int32
 
 public struct SnapshotMetadata: Identifiable, Codable, Sendable, Equatable {
     public let id: UUID
@@ -13,6 +18,25 @@ public struct SnapshotMetadata: Identifiable, Codable, Sendable, Equatable {
     public let skippedPermissionCount: Int
     public let durationSeconds: TimeInterval
     public let snapshotFileName: String
+    public let maxDepth: Int?
+    public let excludedCloudDrives: Bool
+
+    public var snapshotKey: String {
+        Self.makeSnapshotKey(
+            rootPath: rootPath,
+            maxDepth: maxDepth,
+            excludedCloudDrives: excludedCloudDrives
+        )
+    }
+
+    public static func makeSnapshotKey(
+        rootPath: String,
+        maxDepth: Int?,
+        excludedCloudDrives: Bool
+    ) -> String {
+        let depthKey = maxDepth.map(String.init) ?? "full"
+        return "\(rootPath)|depth=\(depthKey)|cloud=\(excludedCloudDrives)"
+    }
 
     public init(
         id: UUID = UUID(),
@@ -25,7 +49,9 @@ public struct SnapshotMetadata: Identifiable, Codable, Sendable, Equatable {
         reclaimableBytes: Int64,
         skippedPermissionCount: Int,
         durationSeconds: TimeInterval,
-        snapshotFileName: String
+        snapshotFileName: String,
+        maxDepth: Int? = nil,
+        excludedCloudDrives: Bool = false
     ) {
         self.id = id
         self.rootPath = rootPath
@@ -38,6 +64,31 @@ public struct SnapshotMetadata: Identifiable, Codable, Sendable, Equatable {
         self.skippedPermissionCount = skippedPermissionCount
         self.durationSeconds = durationSeconds
         self.snapshotFileName = snapshotFileName
+        self.maxDepth = maxDepth
+        self.excludedCloudDrives = excludedCloudDrives
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, rootPath, rootName, capturedAt, totalAllocatedBytes, totalFilesScanned
+        case totalDirectoriesScanned, reclaimableBytes, skippedPermissionCount
+        case durationSeconds, snapshotFileName, maxDepth, excludedCloudDrives
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.rootPath = try c.decode(String.self, forKey: .rootPath)
+        self.rootName = try c.decode(String.self, forKey: .rootName)
+        self.capturedAt = try c.decode(Date.self, forKey: .capturedAt)
+        self.totalAllocatedBytes = try c.decode(Int64.self, forKey: .totalAllocatedBytes)
+        self.totalFilesScanned = try c.decode(Int.self, forKey: .totalFilesScanned)
+        self.totalDirectoriesScanned = try c.decode(Int.self, forKey: .totalDirectoriesScanned)
+        self.reclaimableBytes = try c.decode(Int64.self, forKey: .reclaimableBytes)
+        self.skippedPermissionCount = try c.decode(Int.self, forKey: .skippedPermissionCount)
+        self.durationSeconds = try c.decode(TimeInterval.self, forKey: .durationSeconds)
+        self.snapshotFileName = try c.decode(String.self, forKey: .snapshotFileName)
+        self.maxDepth = try c.decodeIfPresent(Int.self, forKey: .maxDepth)
+        self.excludedCloudDrives = try c.decodeIfPresent(Bool.self, forKey: .excludedCloudDrives) ?? false
     }
 }
 
@@ -51,28 +102,35 @@ public struct StoredScanSnapshot: Sendable {
     }
 }
 
-/// Persistent, compressed on-disk snapshot store shared between ClearSpaceApp and ClearSpaceMCP.
-/// Uses atomic overwrites per root path (`<sha256_prefix>.csnap.lzfse`) and zero deletion APIs.
+/// Persistent, compressed on-disk snapshot store with cross-process `flock` index locking.
+/// Keys snapshots by `(rootPath, maxDepth, excludedCloudDrives)` so Quick Scans never overwrite
+/// full scans, and uses atomic overwrites per key with zero deletion APIs.
 public final class ScanSnapshotStore: @unchecked Sendable {
     public let directoryURL: URL
     private let indexURL: URL
+    private let indexLockURL: URL
     private let lock = NSLock()
 
     public static func defaultDirectoryURL() -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        return base.appendingPathComponent("ClearSpace/snapshots", isDirectory: true)
+        SafetyGuard.defaultAppSupportDirectoryURL().appendingPathComponent("snapshots", isDirectory: true)
+    }
+
+    public static func defaultMCPDirectoryURL() -> URL {
+        SafetyGuard.defaultAppSupportDirectoryURL().appendingPathComponent("mcp-snapshots", isDirectory: true)
     }
 
     public init(directoryURL: URL = ScanSnapshotStore.defaultDirectoryURL()) {
         self.directoryURL = directoryURL.standardizedFileURL
         self.indexURL = self.directoryURL.appendingPathComponent("index.json")
+        self.indexLockURL = self.directoryURL.appendingPathComponent(".index.lock")
     }
 
     public func listMetadata() -> [SnapshotMetadata] {
         lock.lock()
         defer { lock.unlock() }
-        return readIndexLocked().sorted { $0.capturedAt > $1.capturedAt }
+        return withFileLock(exclusive: false) {
+            readIndexLocked().sorted { $0.capturedAt > $1.capturedAt }
+        }
     }
 
     @discardableResult
@@ -86,7 +144,12 @@ public final class ScanSnapshotStore: @unchecked Sendable {
         }
 
         let normalizedPath = scanResult.rootNode.url.standardizedFileURL.path
-        let fileName = Self.snapshotFileName(for: normalizedPath)
+        let key = SnapshotMetadata.makeSnapshotKey(
+            rootPath: normalizedPath,
+            maxDepth: scanResult.maxDepth,
+            excludedCloudDrives: scanResult.excludedCloudDrives
+        )
+        let fileName = Self.snapshotFileName(forKey: key)
         let fileURL = directoryURL.appendingPathComponent(fileName)
 
         let metadata = SnapshotMetadata(
@@ -99,7 +162,9 @@ public final class ScanSnapshotStore: @unchecked Sendable {
             reclaimableBytes: scanResult.rootNode.reclaimableSize,
             skippedPermissionCount: scanResult.skippedPermissionCount,
             durationSeconds: scanResult.durationSeconds,
-            snapshotFileName: fileName
+            snapshotFileName: fileName,
+            maxDepth: scanResult.maxDepth,
+            excludedCloudDrives: scanResult.excludedCloudDrives
         )
 
         let payload = CodableScanSnapshot(
@@ -120,37 +185,70 @@ public final class ScanSnapshotStore: @unchecked Sendable {
         encoder.dateEncodingStrategy = .iso8601
         let jsonData = try encoder.encode(payload)
         let compressed = try (jsonData as NSData).compressed(using: .lzfse) as Data
-        try compressed.write(to: fileURL, options: [.atomic])
 
-        var index = readIndexLocked()
-        index.removeAll { $0.rootPath == normalizedPath }
-        index.append(metadata)
-        index.sort { $0.capturedAt > $1.capturedAt }
-        try writeIndexLocked(index)
-
-        return metadata
+        return try withFileLock(exclusive: true) {
+            try compressed.write(to: fileURL, options: [.atomic])
+            var index = readIndexLocked()
+            index.removeAll { $0.snapshotKey == metadata.snapshotKey }
+            index.append(metadata)
+            index.sort { $0.capturedAt > $1.capturedAt }
+            try writeIndexLocked(index)
+            return metadata
+        }
     }
 
-    public func loadLatest(for rootURL: URL) throws -> StoredScanSnapshot? {
+    public func loadLatest(
+        for rootURL: URL,
+        maxDepth: Int? = nil,
+        excludedCloudDrives: Bool? = nil
+    ) throws -> StoredScanSnapshot? {
         lock.lock()
         defer { lock.unlock() }
 
         let normalizedPath = rootURL.standardizedFileURL.path
-        let index = readIndexLocked()
-        guard let meta = index.first(where: { $0.rootPath == normalizedPath }) else {
-            return nil
+        return try withFileLock(exclusive: false) {
+            let matching = readIndexLocked()
+                .filter { $0.rootPath == normalizedPath }
+                .sorted { $0.capturedAt > $1.capturedAt }
+
+            let chosen: SnapshotMetadata?
+            if let excludedCloudDrives {
+                chosen = matching.first {
+                    $0.maxDepth == maxDepth && $0.excludedCloudDrives == excludedCloudDrives
+                }
+            } else if let maxDepth {
+                chosen = matching.first { $0.maxDepth == maxDepth }
+            } else {
+                // Default: prefer newest full-depth snapshot; fall back to newest snapshot of any depth.
+                chosen = matching.first { $0.maxDepth == nil } ?? matching.first
+            }
+
+            guard let meta = chosen else {
+                return nil
+            }
+            return try loadSnapshotFileLocked(metadata: meta)
         }
-        return try loadSnapshotFileLocked(metadata: meta)
+    }
+
+    public func load(metadata: SnapshotMetadata) throws -> StoredScanSnapshot? {
+        lock.lock()
+        defer { lock.unlock() }
+
+        return try withFileLock(exclusive: false) {
+            try loadSnapshotFileLocked(metadata: metadata)
+        }
     }
 
     public func loadMostRecent() throws -> StoredScanSnapshot? {
         lock.lock()
         defer { lock.unlock() }
 
-        guard let meta = readIndexLocked().sorted(by: { $0.capturedAt > $1.capturedAt }).first else {
-            return nil
+        return try withFileLock(exclusive: false) {
+            guard let meta = readIndexLocked().sorted(by: { $0.capturedAt > $1.capturedAt }).first else {
+                return nil
+            }
+            return try loadSnapshotFileLocked(metadata: meta)
         }
-        return try loadSnapshotFileLocked(metadata: meta)
     }
 
     private func loadSnapshotFileLocked(metadata: SnapshotMetadata) throws -> StoredScanSnapshot? {
@@ -197,8 +295,24 @@ public final class ScanSnapshotStore: @unchecked Sendable {
         try data.write(to: indexURL, options: [.atomic])
     }
 
-    private static func snapshotFileName(for normalizedPath: String) -> String {
-        let digest = SHA256.hash(data: Data(normalizedPath.utf8))
+    private func withFileLock<T>(exclusive: Bool, _ body: () throws -> T) rethrows -> T {
+        if !exclusive && !FileManager.default.fileExists(atPath: directoryURL.path) {
+            return try body()
+        }
+        let fd = Darwin.open(indexLockURL.path, O_CREAT | O_RDWR, 0o600)
+        if fd < 0 {
+            return try body()
+        }
+        defer {
+            _ = snapshotFlock(fd, LOCK_UN)
+            Darwin.close(fd)
+        }
+        _ = snapshotFlock(fd, exclusive ? LOCK_EX : LOCK_SH)
+        return try body()
+    }
+
+    private static func snapshotFileName(forKey key: String) -> String {
+        let digest = SHA256.hash(data: Data(key.utf8))
         let prefix = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
         return "\(prefix).csnap.lzfse"
     }

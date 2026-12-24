@@ -4,7 +4,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.regular)
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -68,6 +68,14 @@ struct ClearSpaceApp: App {
                 }
                 .keyboardShortcut(.home, modifiers: [.command])
                 .disabled(!viewModel.canNavigateUp)
+
+                Button("Reveal Selected in Finder") {
+                    if let node = viewModel.selectedNode {
+                        viewModel.revealInFinder(node)
+                    }
+                }
+                .keyboardShortcut("r", modifiers: [.command, .option])
+                .disabled(viewModel.selectedNode == nil)
 
                 Divider()
 

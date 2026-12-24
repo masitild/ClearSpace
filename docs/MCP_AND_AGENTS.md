@@ -33,7 +33,11 @@ Use the exact same `mcpServers.clearspace` block shown above, then restart Claud
 
 > **Full Disk Access**: To let `ClearSpaceMCP` inspect restricted macOS directories (such as Mail or Messages), grant Full Disk Access to `ClearSpaceMCP` (or your host terminal/app) in **System Settings → Privacy & Security → Full Disk Access**.
 >
-> **Custom Snapshot Directory**: Set `CLEARSPACE_SNAPSHOT_DIR` in the server's `env` block to override the default snapshot location (`~/Library/Application Support/ClearSpace/snapshots`).
+> **Snapshot Isolation (Opt-In Sharing)**: By default, `ClearSpaceMCP` reads and writes its own isolated snapshot store (`~/Library/Application Support/ClearSpace/mcp-snapshots`) so private file names from `ClearSpaceApp` scans are **not** automatically exposed to an LLM. Set `CLEARSPACE_MCP_SHARE_APP_SNAPSHOTS=1` in the server's `env` block to opt into sharing `ClearSpaceApp` snapshots, or set `CLEARSPACE_SNAPSHOT_DIR` to use a custom directory.
+>
+> **Snapshot Freshness**: Snapshots expire after `3600` seconds (1 hour) by default (override with `CLEARSPACE_MCP_MAX_SNAPSHOT_AGE_SECONDS` or per-call `max_age_seconds`). Every scan-based tool returns `from_snapshot`, `snapshot_captured_at`, and `snapshot_age_seconds`.
+>
+> **Audit Log**: `ClearSpaceMCP` reads the shared append-only audit log at `~/Library/Application Support/ClearSpace/safety-audit.jsonl` (override with `CLEARSPACE_AUDIT_LOG_PATH` or `CLEARSPACE_APP_SUPPORT_DIR`).
 
 ## Read-Only Tools Reference
 
@@ -48,7 +52,7 @@ All tools carry `readOnlyHint: true` and `destructiveHint: false`. Scan results 
 | `list_largest_items` | Largest items with optional type, size, extension, search, and junk filters | `path`, `category`, `min_size_mb`, `max_size_mb`, `extensions`, `only_not_needed`, `junk_category`, `search`, `scope`, `limit`, `exclude_cloud_drives` |
 | `find_not_needed_files` | Reclaimable files grouped by junk category (no double-counting) | `path`, `junk_category`, `items_per_group`, `exclude_cloud_drives`, `force_rescan` |
 | `get_space_breakdown` | Space totals by `FileCategory` and top file formats (extensions) | `path`, `extensions_limit`, `exclude_cloud_drives`, `force_rescan` |
-| `list_snapshots` | List persistent on-disk scan snapshots shared with `ClearSpaceApp` | *(none)* |
+| `list_snapshots` | List persistent on-disk scan snapshots in MCP's store (isolated from `ClearSpaceApp` unless `CLEARSPACE_MCP_SHARE_APP_SNAPSHOTS=1`) | *(none)* |
 | `find_duplicate_files` | Detect exact SHA-256 duplicate files (hardlink & cloud-placeholder safe, 3-stage pipeline) | `path`, `min_size_kb`, `skip_inside_packages`, `limit`, `exclude_cloud_drives`, `force_rescan` |
 
 ## Resources

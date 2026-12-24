@@ -4,6 +4,24 @@ All notable changes to ClearSpace are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.1] - 2026-12-24
+
+### Fixed
+- **Duplicate Trash safety (CS-01, CS-02)**: excluded `.Trash`/`.Trashes` from `DuplicateDetector`, invalidated duplicate results immediately when moving items to Trash, and re-verified the kept copy's existence and SHA-256 hash inside `SafeTrashExecutor` (plus UI pre-check) before trashing extras.
+- **Cloud-content Trash refusal (CS-03)**: added `CloudDriveClassifier.firstCloudItem(in:)` and refused Move to Trash when a target folder contains skipped cloud-sync folders or un-downloaded iCloud placeholders.
+- **Conservative junk classification (CS-04)**: restricted `Safe Cache` to known cache/log directories, marked loose `.bak`/`.old`/`.tmp`/`.log` files outside those directories as `Review Recommended`, and ignored files inside macOS packages (`.app`, `.framework`, `.photoslibrary`, etc.) in both `JunkClassifier` and `DiskScanner`.
+- **Expanded protected paths (CS-05)**: added `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/Library/Keychains`, `~/Library/Mail`, `~/Library/Messages`, `~/Library/Calendars`, `~/Library/Contacts`, `~/Library/Passwords`, `~/Library/Application Support`, `~/Pictures`, `~/Movies`, `~/Music`, and other users' home folders under `/Users/*`, checking both literal and symlink-resolved paths.
+- **Real scan/hash cancellation (CS-06)**: wired `withTaskCancellationHandler` and generation guards into `DiskExplorerViewModel` so **Stop** cancels detached scans and duplicate hashing promptly.
+- **Agent deletion hook hardening (CS-07)**: updated `.agents/hooks/deletion_guard.py` to fail closed on unreadable/malformed stdin, detect `bash/sh/zsh -c`, `eval`, backslash/quote escapes, `git reset --hard`, `rsync --delete`, and shell commands mutating hook files, while avoiding false positives on `grep -r rm src`.
+- **MCP freshness & snapshot isolation (CS-08, CS-09)**: added `snapshot_captured_at`, `snapshot_age_seconds`, and `from_snapshot` to every scan-based MCP tool with configurable expiry (`CLEARSPACE_MCP_MAX_SNAPSHOT_AGE_SECONDS`, default `3600`s); isolated MCP snapshots into `mcp-snapshots/` unless `CLEARSPACE_MCP_SHARE_APP_SNAPSHOTS=1` is set.
+- **Snapshot store keys & locking (CS-10, CS-13)**: keyed snapshots by `(rootPath, maxDepth, excludedCloudDrives)` so Quick Scans no longer overwrite full scans, and added cross-process `flock` locking around `index.json`.
+- **Persistent shared audit log (CS-11)**: persisted `SafetyGuard` entries to `safety-audit.jsonl` (using `flock`) across `ClearSpaceApp` restarts and `ClearSpaceMCP`.
+- **Safe MCP numeric bounds (CS-12)**: hardened `JSONValue.intValue`/`finiteDoubleValue`, `FilterCriteria`, and MCP parameter validation against NaN, Infinity, negative, or overflowing numbers.
+- **Background snapshot loading (CS-14)**: moved initial and per-location snapshot loading off the main thread in `DiskExplorerViewModel`.
+- **Duplicates Cleanup Mode UI (CS-15)**: updated `DuplicatesView` header to display orange Cleanup Mode state and a **Lock Read-Only** button when unlocked.
+- **Docs, versioning & signing (CS-16, CS-17, CS-18)**: updated `SECURITY.md` and `docs/SAFETY.md`, added single `VERSION` source + `ClearSpaceVersion.current` (`0.4.1`), and added optional Developer ID signing & notarization env vars (`CODESIGN_IDENTITY`, `NOTARY_PROFILE`) to `scripts/build_app.sh`.
+- **Reveal in Finder (macOS 14–26)**: added `FinderRevealPlanner`, cooperative `NSApp.yieldActivation`, `activateFileViewerSelecting`, context-menu run-loop deferral, `⌘⌥R` menu shortcut, and ad-hoc bundle signing binding `Info.plist`.
+
 ## [0.4.0] - 2026-12-24
 
 ### Added

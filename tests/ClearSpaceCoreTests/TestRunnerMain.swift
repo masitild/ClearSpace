@@ -56,6 +56,7 @@ struct ClearSpaceTestRunner {
         await TreemapLayoutTests.runAll(in: runner)
         await ScanSnapshotStoreTests.runAll(in: runner)
         await DuplicateDetectorTests.runAll(in: runner)
+        await FinderRevealPlannerTests.runAll(in: runner)
         print("------------------------------------")
         print("Summary: \(runner.passed) passed, \(runner.failed) failed")
         Foundation.exit(runner.failed > 0 ? 1 : 0)
