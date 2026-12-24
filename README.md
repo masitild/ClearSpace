@@ -21,7 +21,9 @@
 - **Breakdown Charts (Swift Charts)**: Donut chart of space by File Type and horizontal bar chart of Top 12 File Formats (extensions) with click-to-filter.
 - **Sortable File List**: Hierarchy (**Current Folder**) or flat recursive (**All Matching Files**) views with proportional size bars, `Reveal in Finder`, and `Copy Path`.
 - **Not Needed / Useless Files Explorer**: Informed by open-source macOS cleanup categories (`mac-cleanup-py`, `Mole`), grouping caches, developer build artifacts (`DerivedData`, `node_modules`, `__pycache__`, Gradle/Simulator caches), logs/crash reports, installers (`.dmg`, `.pkg`, `.iso`, `.xip`), Trash, and temp/metadata clutter (`.DS_Store`, `._*`, `.tmp`, `.bak`, `.part`) without double-counting.
-- **Read-Only MCP Server (`ClearSpaceMCP`)**: Query your disk space directly from Antigravity, Claude Desktop, or other MCP-compatible LLMs using `readOnlyHint: true` tools and the bundled `.agents/skills/clearspace-disk-advisor/SKILL.md` skill.
+- **Duplicate File Detection (Exact SHA-256)**: 3-stage read-only detector (exact size + hardlink inode deduplication → partial head/tail hash → full streaming `CryptoKit.SHA256`) available in both the GUI **Duplicates** tab (`⌘5`) and MCP (`find_duplicate_files`).
+- **Persistent Scan Snapshots**: Compressed LZFSE snapshots stored under `~/Library/Application Support/ClearSpace/snapshots/` shared between `ClearSpaceApp` and `ClearSpaceMCP`, so reopening the app or querying an LLM loads instantly without rescanning.
+- **Read-Only MCP Server (`ClearSpaceMCP`)**: Query your disk space directly from Antigravity, Claude Desktop, or other MCP-compatible LLMs using 8 `readOnlyHint: true` tools and the bundled `.agents/skills/clearspace-disk-advisor/SKILL.md` skill.
 - **Rich Filters**: Combine filters by **File Type**, **Size** (presets or custom Min/Max MB), **File Format** (extension search or clickable chips), **Search**, and **Not Needed / Useless**.
 
 ## Quick Start

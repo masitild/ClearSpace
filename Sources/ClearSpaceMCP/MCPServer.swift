@@ -6,12 +6,13 @@ import Foundation
 /// Contains zero destructive filesystem APIs.
 actor MCPServer {
     private let scanner = DiskScanner()
+    private let duplicateDetector = DuplicateDetector()
     private let safetyGuard = SafetyGuard()
     private let snapshotStore: ScanSnapshotStore
     private var scanCache: [String: (result: ScanResult, capturedAt: Date)] = [:]
 
     private let serverName = "clearspace-mcp"
-    private let serverVersion = "0.2.0"
+    private let serverVersion = "0.3.0"
     private let defaultProtocolVersion = "2024-11-05"
 
     init() {
@@ -44,8 +45,9 @@ actor MCPServer {
                 ]),
                 "instructions": .string(
                     "ClearSpace MCP is strictly read-only. Nothing can be deleted or modified. " +
-                    "Use scan_directory, list_largest_items, find_not_needed_files, get_space_breakdown, " +
-                    "get_volume_status, and get_safety_status to answer questions about macOS disk usage."
+                    "Use scan_directory, list_snapshots, list_largest_items, find_not_needed_files, " +
+                    "find_duplicate_files, get_space_breakdown, get_volume_status, and get_safety_status " +
+                    "to answer questions about macOS disk usage."
                 ),
             ])
             return .success(id: id, result: result)
@@ -245,6 +247,21 @@ actor MCPServer {
                 ]),
                 "annotations": readOnlyAnnotations(),
             ]),
+            .object([
+                "name": .string("find_duplicate_files"),
+                "description": .string("Detect byte-for-byte duplicate files using exact size, hardlink deduplication, partial hash, and full streaming SHA-256 verification (strictly read-only)."),
+                "inputSchema": .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "path": .object(["type": .string("string"), "description": .string("Directory path (default: '~').")]),
+                        "min_size_kb": .object(["type": .string("integer"), "description": .string("Minimum file size in KB to consider (default: 100).")]),
+                        "skip_inside_packages": .object(["type": .string("boolean"), "description": .string("Skip internal files inside .app/.framework bundles (default: true).")]),
+                        "limit": .object(["type": .string("integer"), "description": .string("Maximum duplicate groups to return (default: 25, max: 200).")]),
+                        "force_rescan": .object(["type": .string("boolean"), "description": .string("Force a fresh directory scan (default: false).")]),
+                    ]),
+                ]),
+                "annotations": readOnlyAnnotations(),
+            ]),
         ]
 
         return .object(["tools": .array(tools)])
@@ -301,6 +318,21 @@ actor MCPServer {
 
             case "list_snapshots":
                 result = MCPResponseBuilder.toolJSONResult(snapshotsListJSON())
+
+            case "find_duplicate_files":
+                let rawPath = args["path"]?.stringValue ?? "~"
+                let force = args["force_rescan"]?.boolValue ?? false
+                let minKB = max(1, args["min_size_kb"]?.intValue ?? 100)
+                let skipPackages = args["skip_inside_packages"]?.boolValue ?? true
+                let limit = min(200, max(1, args["limit"]?.intValue ?? 25))
+                let loaded = try await getOrScan(path: rawPath, forceRescan: force)
+                let options = DuplicateScanOptions(
+                    minFileSizeBytes: Int64(minKB) * 1_000,
+                    skipInsidePackages: skipPackages,
+                    maxGroups: limit
+                )
+                let report = try await duplicateDetector.findDuplicates(in: loaded.result.rootNode, options: options)
+                result = MCPResponseBuilder.toolJSONResult(duplicateReportJSON(rootPath: loaded.result.rootNode.url.path, report: report))
 
             default:
                 result = MCPResponseBuilder.toolErrorResult("Unknown tool: \(name)")
@@ -566,6 +598,37 @@ actor MCPServer {
                     "formatted": .string(ByteFormatting.string(from: stat.totalBytes)),
                     "file_count": .int(Int64(stat.fileCount)),
                     "percent": .double((stat.percentage * 10).rounded() / 10.0),
+                ])
+            }),
+        ])
+    }
+
+    private func duplicateReportJSON(rootPath: String, report: DuplicateReport) -> JSONValue {
+        .object([
+            "read_only": .bool(true),
+            "root_path": .string(rootPath),
+            "total_wasted_bytes": .int(report.totalWastedBytes),
+            "total_wasted_formatted": .string(ByteFormatting.string(from: report.totalWastedBytes)),
+            "total_duplicate_groups": .int(Int64(report.groups.count)),
+            "total_extra_copies": .int(Int64(report.totalDuplicateFiles)),
+            "skipped_hardlink_count": .int(Int64(report.skippedHardlinkCount)),
+            "min_file_size_bytes": .int(report.minFileSizeBytes),
+            "duration_seconds": .double((report.durationSeconds * 1000).rounded() / 1000.0),
+            "note": .string("Read-only SHA-256 verification. Nothing has been deleted."),
+            "groups": .array(report.groups.map { group in
+                .object([
+                    "sha256": .string(group.sha256),
+                    "file_count": .int(Int64(group.fileCount)),
+                    "logical_bytes": .int(group.logicalSize),
+                    "allocated_bytes": .int(group.allocatedSize),
+                    "wasted_bytes": .int(group.wastedBytes),
+                    "wasted_formatted": .string(ByteFormatting.string(from: group.wastedBytes)),
+                    "files": .array(group.files.map { file in
+                        .object([
+                            "name": .string(file.name),
+                            "path": .string(file.url.path),
+                        ])
+                    }),
                 ])
             }),
         ])

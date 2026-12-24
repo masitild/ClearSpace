@@ -9,6 +9,7 @@ struct BreakdownView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 reclaimableBannerCard
+                duplicatesBannerCard
 
                 HStack(alignment: .top, spacing: 18) {
                     categoryDonutCard
@@ -51,6 +52,47 @@ struct BreakdownView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+        )
+    }
+
+    private var duplicatesBannerCard: some View {
+        HStack(spacing: 16) {
+            Image(systemName: "doc.on.doc.fill")
+                .font(.system(size: 24))
+                .foregroundStyle(.purple)
+                .frame(width: 52, height: 52)
+                .background(Color.purple.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Duplicate Files (Exact SHA-256)")
+                    .font(.headline)
+                if let report = viewModel.duplicateReport {
+                    Text("\(ByteFormatting.string(from: report.totalWastedBytes)) wasted across \(report.groups.count.formatted()) groups (\(report.totalDuplicateFiles.formatted()) extra copies)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Scan byte-for-byte identical copies (hardlink-safe, read-only).")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Spacer()
+
+            Button(viewModel.duplicateReport == nil ? "Find Duplicates" : "View Duplicates") {
+                viewModel.activeViewMode = .duplicates
+                if viewModel.duplicateReport == nil && !viewModel.isScanningDuplicates {
+                    viewModel.startDuplicateScan()
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.purple)
+        }
+        .padding(16)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.purple.opacity(0.3), lineWidth: 1)
         )
     }
 

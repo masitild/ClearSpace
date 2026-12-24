@@ -126,6 +126,7 @@ class TestClearSpaceMCPServer(unittest.TestCase):
             "find_not_needed_files",
             "get_space_breakdown",
             "list_snapshots",
+            "find_duplicate_files",
         ):
             self.assertIn(expected, names)
         for tool in tools:
@@ -174,6 +175,24 @@ class TestClearSpaceMCPServer(unittest.TestCase):
         reloaded = self.client.call_tool("scan_directory", {"path": self.fixture_dir})
         self.assertTrue(reloaded["from_snapshot"])
         self.assertEqual(reloaded["total_files_scanned"], 4)
+
+    def test_find_duplicate_files_tool(self) -> None:
+        dup_path = os.path.join(self.fixture_dir, "Downloads", "clip-copy.mp4")
+        with open(dup_path, "wb") as f:
+            f.write(b"V" * 160_000)
+
+        dups = self.client.call_tool(
+            "find_duplicate_files",
+            {"path": self.fixture_dir, "min_size_kb": 100, "force_rescan": True},
+        )
+        self.assertTrue(dups["read_only"])
+        self.assertEqual(dups["total_duplicate_groups"], 1)
+        self.assertEqual(dups["total_extra_copies"], 1)
+        self.assertGreaterEqual(dups["total_wasted_bytes"], 160_000)
+        group = dups["groups"][0]
+        self.assertEqual(len(group["sha256"]), 64)
+        names = {item["name"] for item in group["files"]}
+        self.assertEqual(names, {"clip.mp4", "clip-copy.mp4"})
 
 
 if __name__ == "__main__":

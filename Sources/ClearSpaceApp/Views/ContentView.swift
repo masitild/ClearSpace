@@ -66,18 +66,25 @@ struct ContentView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 390)
+                    .frame(width: 470)
                 }
 
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if viewModel.isScanning {
+                    if viewModel.isAnyScanRunning {
                         Button {
-                            viewModel.cancelScan()
+                            viewModel.stopAllScans()
                         } label: {
                             Label("Stop", systemImage: "stop.circle.fill")
                         }
-                        .help("Stop current scan")
+                        .help("Stop active scans")
                     } else {
+                        Button {
+                            viewModel.startScanAll()
+                        } label: {
+                            Label("Scan All", systemImage: "internaldrive.fill")
+                        }
+                        .help("Scan full Macintosh HD and detect duplicate files (⌘⇧A)")
+
                         Button {
                             if viewModel.lastScanURL != nil {
                                 viewModel.rescanCurrentRoot()
@@ -137,6 +144,8 @@ struct ContentView: View {
             FileListView(viewModel: viewModel)
         case .notNeeded:
             JunkExplorerView(viewModel: viewModel)
+        case .duplicates:
+            DuplicatesView(viewModel: viewModel)
         }
     }
 
@@ -276,11 +285,19 @@ struct ContentView: View {
 
                 HStack(spacing: 12) {
                     Button {
+                        viewModel.startScanAll()
+                    } label: {
+                        Label("Scan All (Full Mac + Duplicates)", systemImage: "internaldrive.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+
+                    Button {
                         viewModel.chooseCustomFolder()
                     } label: {
                         Label("Choose Any Folder…", systemImage: "folder.badge.plus")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
                     .controlSize(.large)
 
                     Button {

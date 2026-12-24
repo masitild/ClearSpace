@@ -4,6 +4,12 @@ All notable changes to ClearSpace are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-12-24
+
+### Added
+- **Persistent Scan Snapshots (`ScanSnapshotStore`)**: LZFSE-compressed snapshots stored under `~/Library/Application Support/ClearSpace/snapshots/` (env override `CLEARSPACE_SNAPSHOT_DIR`), auto-restored by `ClearSpaceApp` on launch, shared with `ClearSpaceMCP`, with sidebar snapshot list, breadcrumb timestamp/refresh pill, and `list_snapshots` MCP tool.
+- **Read-Only Duplicate File Detection (`DuplicateDetector`)**: 3-stage `CryptoKit.SHA256` detector (exact size + hardlink deduplication, partial head/tail hash, full streaming SHA-256) with unit tests (`DuplicateDetectorTests`), GUI **Duplicates** tab (`⌘5` / `DuplicatesView`), `BreakdownView` summary card, and `find_duplicate_files` MCP tool.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added

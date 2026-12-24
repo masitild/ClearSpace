@@ -11,6 +11,8 @@ ClearSpace/
 │   │   ├── Safety/            # SafetyGuard, read-only lock, protected paths, audit log
 │   │   ├── Models/            # DiskNode, FileCategory, JunkClassification, FilterCriteria, VolumeInfo
 │   │   ├── Scanner/           # DiskScanner (APFS allocated size, symlink & volume safe)
+│   │   ├── Snapshots/         # ScanSnapshotStore (persistent LZFSE snapshots shared by GUI & MCP)
+│   │   ├── Duplicates/        # DuplicateDetector (3-stage CryptoKit SHA-256, hardlink-safe)
 │   │   ├── Filtering/         # NodeFilterEngine (hierarchy/flat filters, breakdowns, junk summary)
 │   │   └── Layout/            # TreemapLayout (Bruls–Huizing–van Wijk squarified treemap)
 │   ├── ClearSpaceApp/         # Native macOS SwiftUI GUI (Treemap, Charts, Files, Not Needed, Inspector)
@@ -46,3 +48,13 @@ ClearSpace/
 
 ### 4. Command Line Tools Test Runner (`ClearSpaceTestRunner`)
 Because systems with only Apple Command Line Tools (no full Xcode) omit `XCTest.framework` and omit `Modules/` in `_Testing_Foundation.framework`, Swift unit tests run through a zero-dependency executable target (`ClearSpaceTestRunner`) with identical async suite assertions and a static audit over `Sources/`.
+
+### 5. Persistent Scan Snapshots (`ScanSnapshotStore`)
+- Saves scan trees as LZFSE-compressed JSON (`<sha256_prefix>.csnap.lzfse`) under `~/Library/Application Support/ClearSpace/snapshots/` (overrideable via `CLEARSPACE_SNAPSHOT_DIR` for tests/custom setups).
+- Uses atomic overwrites (`options: [.atomic]`) and maintains `index.json` with zero deletion APIs.
+- Both `ClearSpaceApp` (auto-restoring the latest snapshot on launch) and `ClearSpaceMCP` (loading snapshots across server restarts unless `force_rescan: true`) share the store.
+
+### 6. 3-Stage Duplicate Detection (`DuplicateDetector`)
+1. **Exact Size + Hardlink Deduplication**: skips files below `minFileSizeBytes` and skips `.app`/`.framework` internals when `skipInsidePackages` is enabled; compares `fileResourceIdentifierKey` so hardlinks to the same inode are never double-counted as wasted space.
+2. **Partial Hash (Head + Tail)**: hashes first 4 KB + last 4 KB via `CryptoKit.SHA256`.
+3. **Full Streaming SHA-256**: streams remaining candidates in 64 KB chunks with constant memory and cancellation support, sorting duplicate copies oldest-first and groups by wasted bytes descending.

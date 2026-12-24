@@ -8,6 +8,7 @@ enum WorkspaceViewMode: String, CaseIterable, Identifiable {
     case breakdown
     case fileList
     case notNeeded
+    case duplicates
 
     var id: String { rawValue }
 
@@ -17,6 +18,7 @@ enum WorkspaceViewMode: String, CaseIterable, Identifiable {
         case .breakdown: return "Breakdown"
         case .fileList: return "Files"
         case .notNeeded: return "Not Needed"
+        case .duplicates: return "Duplicates"
         }
     }
 
@@ -26,6 +28,7 @@ enum WorkspaceViewMode: String, CaseIterable, Identifiable {
         case .breakdown: return "chart.pie.fill"
         case .fileList: return "list.bullet.indent"
         case .notNeeded: return "sparkles"
+        case .duplicates: return "doc.on.doc.fill"
         }
     }
 }
@@ -70,6 +73,14 @@ final class DiskExplorerViewModel {
     var isSafetySheetPresented: Bool = false
     var copiedPathBanner: Bool = false
 
+    // Duplicate detection state
+    var duplicateReport: DuplicateReport?
+    var isScanningDuplicates: Bool = false
+    var duplicateProgress: DuplicateScanProgress = DuplicateScanProgress()
+    var duplicateMinSizeBytes: Int64 = 100_000
+    var skipInsidePackages: Bool = true
+    var duplicateError: String?
+
     // Filters
     var criteria: FilterCriteria = FilterCriteria() {
         didSet {
@@ -93,7 +104,9 @@ final class DiskExplorerViewModel {
     let quickLocations: [QuickLocation]
 
     private let scanner = DiskScanner()
+    private let duplicateDetector = DuplicateDetector()
     private var scanTask: Task<Void, Never>?
+    private var duplicateTask: Task<Void, Never>?
 
     init() {
         let home = URL(fileURLWithPath: NSHomeDirectory())
@@ -199,7 +212,20 @@ final class DiskExplorerViewModel {
         startScan(url: standardized)
     }
 
-    func startScan(url: URL) {
+    var isAnyScanRunning: Bool {
+        isScanning || isScanningDuplicates
+    }
+
+    func startScanAll() {
+        startScan(url: URL(fileURLWithPath: "/"), runDuplicatesAfter: true)
+    }
+
+    func stopAllScans() {
+        cancelScan()
+        cancelDuplicateScan()
+    }
+
+    func startScan(url: URL, runDuplicatesAfter: Bool = false) {
         cancelScan()
         let standardized = url.standardizedFileURL
         lastScanURL = standardized
@@ -229,16 +255,17 @@ final class DiskExplorerViewModel {
                 await MainActor.run {
                     guard let self else { return }
                     self.applyScanResult(result, capturedAt: capturedAt, fromSnapshot: false)
+                    if runDuplicatesAfter {
+                        self.startDuplicateScan()
+                    }
                 }
 
                 // Persist snapshot off the main thread; ignore errors gracefully (e.g. read-only sandbox).
-                Task.detached(priority: .utility) { [weak self] in
+                let updatedList = await Task.detached(priority: .utility) {
                     _ = try? storeRef.save(scanResult: result, capturedAt: capturedAt)
-                    let updatedList = storeRef.listMetadata()
-                    await MainActor.run {
-                        self?.savedSnapshots = updatedList
-                    }
-                }
+                    return storeRef.listMetadata()
+                }.value
+                self?.savedSnapshots = updatedList
             } catch is CancellationError {
                 await MainActor.run {
                     self?.isScanning = false
@@ -257,6 +284,62 @@ final class DiskExplorerViewModel {
         scanTask?.cancel()
         scanTask = nil
         isScanning = false
+    }
+
+    func startDuplicateScan() {
+        guard let targetRoot = currentFolder ?? rootNode else { return }
+        cancelDuplicateScan()
+        duplicateError = nil
+        duplicateProgress = DuplicateScanProgress(stage: "Starting duplicate scan…")
+        isScanningDuplicates = true
+
+        let options = DuplicateScanOptions(
+            minFileSizeBytes: duplicateMinSizeBytes,
+            skipInsidePackages: skipInsidePackages,
+            maxGroups: 500
+        )
+        let detectorRef = self.duplicateDetector
+        let reportProgress: @Sendable (DuplicateScanProgress) -> Void = { [weak self] progress in
+            Task { @MainActor [weak self] in
+                guard let self, self.isScanningDuplicates else { return }
+                self.duplicateProgress = progress
+            }
+        }
+
+        duplicateTask = Task { [weak self] in
+            do {
+                let report = try await Task.detached(priority: .userInitiated) {
+                    try await detectorRef.findDuplicates(
+                        in: targetRoot,
+                        options: options,
+                        onProgress: reportProgress
+                    )
+                }.value
+
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self else { return }
+                    self.duplicateReport = report
+                    self.isScanningDuplicates = false
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self?.isScanningDuplicates = false
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isScanningDuplicates = false
+                    self.duplicateError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func cancelDuplicateScan() {
+        duplicateTask?.cancel()
+        duplicateTask = nil
+        isScanningDuplicates = false
     }
 
     func rescanCurrentRoot() {
@@ -278,6 +361,10 @@ final class DiskExplorerViewModel {
     }
 
     private func applyScanResult(_ result: ScanResult, capturedAt: Date, fromSnapshot: Bool) {
+        self.cancelDuplicateScan()
+        self.duplicateReport = nil
+        self.duplicateError = nil
+        self.duplicateProgress = DuplicateScanProgress()
         self.rootNode = result.rootNode
         self.currentFolder = result.rootNode
         self.navigationStack = [result.rootNode]

@@ -19,11 +19,11 @@ Use this skill whenever the user asks questions about what is using space on the
 ## Recommended Investigation Workflow
 
 1. **Check disk headroom**: Call `get_volume_status` to show total, used, and free space.
-2. **Scan the target folder** (default `~`, or `~/Downloads`, `~/Library`, etc.): Call `scan_directory` once — results are cached in memory for instant follow-ups.
+2. **Scan or load snapshot** (default `~`, or `~/Downloads`, `~/Library`, etc.): Call `list_snapshots` to see already-saved locations, or call `scan_directory` — results are cached in memory AND persisted on disk (LZFSE snapshots shared with the GUI) for instant follow-ups.
 3. **Drill into the user's question**:
    - *"What's taking up space?"* → `get_space_breakdown` + `list_largest_items` (limit 15–25).
    - *"What can I safely clean up?"* → `find_not_needed_files` (group by `appCaches`, `developerArtifacts`, `logsAndDiagnostics`, `installersAndDiskImages`, `trash`, `tempAndMetadata`).
    - *"Find huge videos / installers / archives"* → `list_largest_items` with `category`, `extensions`, or `min_size_mb`.
-   - *"Do I have duplicate files?"* → `find_duplicate_files` (Stage 3 tool; exact SHA-256 verified, hardlink-safe).
+   - *"Do I have duplicate files?"* → `find_duplicate_files` (exact SHA-256 verified, hardlink-safe).
    - *"Is this path safe to touch?"* → `get_safety_status` with `check_path`.
 4. **Present clear, actionable summaries**: Use compact Markdown tables with Size, Category/Safety badge, Item Count, and Exact Path. Always summarize total potentially reclaimable space without double-counting nested junk folders.

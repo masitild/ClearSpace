@@ -45,6 +45,8 @@ All tools carry `readOnlyHint: true` and `destructiveHint: false`. Scan results 
 | `list_largest_items` | Largest items with optional type, size, extension, search, and junk filters | `path`, `category`, `min_size_mb`, `max_size_mb`, `extensions`, `only_not_needed`, `junk_category`, `search`, `scope`, `limit` |
 | `find_not_needed_files` | Reclaimable files grouped by junk category (no double-counting) | `path`, `junk_category`, `items_per_group`, `force_rescan` |
 | `get_space_breakdown` | Space totals by `FileCategory` and top file formats (extensions) | `path`, `extensions_limit`, `force_rescan` |
+| `list_snapshots` | List persistent on-disk scan snapshots shared with `ClearSpaceApp` | *(none)* |
+| `find_duplicate_files` | Detect exact SHA-256 duplicate files (hardlink-safe, 3-stage pipeline) | `path`, `min_size_kb`, `skip_inside_packages`, `limit`, `force_rescan` |
 
 ## Resources
 
@@ -59,6 +61,8 @@ All tools carry `readOnlyHint: true` and `destructiveHint: false`. Scan results 
 - *"Find all `.dmg`, `.pkg`, and `.zip` files larger than 100 MB under `~/Downloads`."*
 - *"Show me caches and developer build artifacts I can safely review to free up space."*
 - *"Is `/Users/Mati/Library` protected by ClearSpace's safety hooks?"*
+- *"Do I have duplicate files larger than 1 MB wasting space in my Downloads or Documents?"*
+- *"What scan snapshots are already saved on disk so I don't need to rescan?"*
 
 ## Workspace Agent Skill
 

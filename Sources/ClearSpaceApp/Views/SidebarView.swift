@@ -8,6 +8,17 @@ struct SidebarView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 diskSummaryCard
+                Button {
+                    viewModel.startScanAll()
+                } label: {
+                    Label("Scan All (Full Mac + Duplicates)", systemImage: "internaldrive.fill")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+                .disabled(viewModel.isAnyScanRunning)
+                .help("Scans Macintosh HD (/), saves a snapshot, and runs duplicate detection (⌘⇧A)")
                 locationsSection
                 if !viewModel.savedSnapshots.isEmpty {
                     snapshotsSection

@@ -31,11 +31,17 @@ struct ClearSpaceApp: App {
                 }
                 .keyboardShortcut("o", modifiers: [.command])
 
+                Button("Scan All (Full Mac + Duplicates)") {
+                    viewModel.startScanAll()
+                }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+                .disabled(viewModel.isAnyScanRunning)
+
                 Button("Rescan Current Location") {
                     viewModel.rescanCurrentRoot()
                 }
                 .keyboardShortcut("r", modifiers: [.command])
-                .disabled(viewModel.rootNode == nil || viewModel.isScanning)
+                .disabled(viewModel.rootNode == nil || viewModel.isAnyScanRunning)
             }
 
             CommandMenu("Navigate") {
@@ -72,6 +78,11 @@ struct ClearSpaceApp: App {
                     viewModel.activeViewMode = .notNeeded
                 }
                 .keyboardShortcut("4", modifiers: [.command])
+
+                Button("Duplicate Files") {
+                    viewModel.activeViewMode = .duplicates
+                }
+                .keyboardShortcut("5", modifiers: [.command])
             }
 
             CommandMenu("Safety") {
