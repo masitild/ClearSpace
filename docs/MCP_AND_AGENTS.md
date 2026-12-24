@@ -32,6 +32,8 @@ Copy the configuration from [mcp/mcp_config.example.json](../mcp/mcp_config.exam
 Use the exact same `mcpServers.clearspace` block shown above, then restart Claude Desktop.
 
 > **Full Disk Access**: To let `ClearSpaceMCP` inspect restricted macOS directories (such as Mail or Messages), grant Full Disk Access to `ClearSpaceMCP` (or your host terminal/app) in **System Settings → Privacy & Security → Full Disk Access**.
+>
+> **Custom Snapshot Directory**: Set `CLEARSPACE_SNAPSHOT_DIR` in the server's `env` block to override the default snapshot location (`~/Library/Application Support/ClearSpace/snapshots`).
 
 ## Read-Only Tools Reference
 
@@ -43,11 +45,11 @@ All tools carry `readOnlyHint: true` and `destructiveHint: false`. Scan results 
 | `get_safety_status` | Active `SafetyGuard` hooks, audit log, and protected-path check | `check_path` (optional) |
 | `scan_hotspots` | Fast scan of high-value cleanup folders (`Downloads`, `Caches`, `DerivedData`, `Logs`, `Trash`, Backups) | `home_directory` (default `~`), `exclude_cloud_drives`, `top_items_limit` |
 | `scan_directory` | Read-only scan & cache summary with top items and categories | `path` (default `~`), `exclude_cloud_drives` (default `true`), `max_depth` (optional Quick Scan), `force_rescan`, `top_items_limit` |
-| `list_largest_items` | Largest items with optional type, size, extension, search, and junk filters | `path`, `category`, `min_size_mb`, `max_size_mb`, `extensions`, `only_not_needed`, `junk_category`, `search`, `scope`, `limit` |
-| `find_not_needed_files` | Reclaimable files grouped by junk category (no double-counting) | `path`, `junk_category`, `items_per_group`, `force_rescan` |
-| `get_space_breakdown` | Space totals by `FileCategory` and top file formats (extensions) | `path`, `extensions_limit`, `force_rescan` |
+| `list_largest_items` | Largest items with optional type, size, extension, search, and junk filters | `path`, `category`, `min_size_mb`, `max_size_mb`, `extensions`, `only_not_needed`, `junk_category`, `search`, `scope`, `limit`, `exclude_cloud_drives` |
+| `find_not_needed_files` | Reclaimable files grouped by junk category (no double-counting) | `path`, `junk_category`, `items_per_group`, `exclude_cloud_drives`, `force_rescan` |
+| `get_space_breakdown` | Space totals by `FileCategory` and top file formats (extensions) | `path`, `extensions_limit`, `exclude_cloud_drives`, `force_rescan` |
 | `list_snapshots` | List persistent on-disk scan snapshots shared with `ClearSpaceApp` | *(none)* |
-| `find_duplicate_files` | Detect exact SHA-256 duplicate files (hardlink-safe, 3-stage pipeline) | `path`, `min_size_kb`, `skip_inside_packages`, `limit`, `force_rescan` |
+| `find_duplicate_files` | Detect exact SHA-256 duplicate files (hardlink & cloud-placeholder safe, 3-stage pipeline) | `path`, `min_size_kb`, `skip_inside_packages`, `limit`, `exclude_cloud_drives`, `force_rescan` |
 
 ## Resources
 
@@ -64,6 +66,7 @@ All tools carry `readOnlyHint: true` and `destructiveHint: false`. Scan results 
 - *"Is `~/Library` protected by ClearSpace's safety hooks?"*
 - *"Do I have duplicate files larger than 1 MB wasting space in my Downloads or Documents?"*
 - *"What scan snapshots are already saved on disk so I don't need to rescan?"*
+- *"Quickly check my cleanup hotspots (Downloads, caches, Xcode DerivedData, logs, Trash) without touching my cloud drives."*
 
 ## Workspace Agent Skill
 

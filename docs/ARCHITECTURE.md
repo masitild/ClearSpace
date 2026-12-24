@@ -9,20 +9,21 @@ ClearSpace/
 ├── Sources/
 │   ├── ClearSpaceCore/        # Shared headless engine (zero UI dependencies)
 │   │   ├── Safety/            # SafetyGuard, read-only lock, protected paths, audit log
-│   │   ├── Models/            # DiskNode, FileCategory, JunkClassification, FilterCriteria, VolumeInfo
-│   │   ├── Scanner/           # DiskScanner (APFS allocated size, symlink & volume safe)
+│   │   ├── Models/            # DiskNode, FileCategory, JunkClassification, FilterCriteria, ScanOptions, VolumeInfo
+│   │   ├── Scanner/           # DiskScanner (APFS allocated size, symlink/volume/cloud safe) & HotspotCatalog/AccessPrecheck
 │   │   ├── Snapshots/         # ScanSnapshotStore (persistent LZFSE snapshots shared by GUI & MCP)
-│   │   ├── Duplicates/        # DuplicateDetector (3-stage CryptoKit SHA-256, hardlink-safe)
+│   │   ├── Duplicates/        # DuplicateDetector (3-stage CryptoKit SHA-256, hardlink & cloud-placeholder safe)
 │   │   ├── Filtering/         # NodeFilterEngine (hierarchy/flat filters, breakdowns, junk summary)
 │   │   └── Layout/            # TreemapLayout (Bruls–Huizing–van Wijk squarified treemap)
-│   ├── ClearSpaceApp/         # Native macOS SwiftUI GUI (Treemap, Charts, Files, Not Needed, Inspector)
+│   ├── ClearSpaceApp/         # Native macOS SwiftUI GUI (Treemap, Charts, Files, Not Needed, Duplicates, Inspector, AccessPrecheckSheet)
 │   └── ClearSpaceMCP/         # Read-only JSON-RPC 2.0 MCP server over stdio
 ├── tests/
 │   ├── test_deletion_guard.py # Unit tests & CLI contract tests for the agent deletion hook
 │   ├── test_mcp_server.py     # End-to-end stdio tests against the compiled ClearSpaceMCP binary
 │   └── ClearSpaceCoreTests/   # ClearSpaceTestRunner suites (including static API safety audit)
 ├── scripts/
-│   └── build_app.sh           # Packages build/ClearSpace.app and build/ClearSpaceMCP (no rm)
+│   ├── build_app.sh           # Packages build/ClearSpace.app and build/ClearSpaceMCP (no rm)
+│   └── generate_icon.swift    # AppKit direct Apple ICNS encoder for AppIcon.icns
 └── .agents/
     ├── hooks.json             # Antigravity PreToolUse hook registration
     ├── hooks/deletion_guard.py
@@ -55,6 +56,23 @@ Because systems with only Apple Command Line Tools (no full Xcode) omit `XCTest.
 - Both `ClearSpaceApp` (auto-restoring the latest snapshot on launch) and `ClearSpaceMCP` (loading snapshots across server restarts unless `force_rescan: true`) share the store.
 
 ### 6. 3-Stage Duplicate Detection (`DuplicateDetector`)
-1. **Exact Size + Hardlink Deduplication**: skips files below `minFileSizeBytes` and skips `.app`/`.framework` internals when `skipInsidePackages` is enabled; compares `fileResourceIdentifierKey` so hardlinks to the same inode are never double-counted as wasted space.
-2. **Partial Hash (Head + Tail)**: hashes first 4 KB + last 4 KB via `CryptoKit.SHA256`.
+1. **Exact Size + Hardlink Deduplication**: skips files below `minFileSizeBytes`, skips `.app`/`.framework` internals when `skipInsidePackages` is enabled, and skips dataless cloud placeholders (`allocatedSize == 0`); compares `fileResourceIdentifierKey` so hardlinks to the same inode are never double-counted as wasted space.
+2. **Partial Hash (Head + Tail)**: checks `notDownloaded` iCloud status before opening, then hashes first 4 KB + last 4 KB via `CryptoKit.SHA256`.
 3. **Full Streaming SHA-256**: streams remaining candidates in 64 KB chunks with constant memory and cancellation support, sorting duplicate copies oldest-first and groups by wasted bytes descending.
+
+### 7. Quick Scan (`maxDepth`) & POSIX Subtree Accumulation
+- When `ScanOptions.maxDepth` is set (`2`, `3`, or `4` levels), `DiskScanner` stops materializing `DiskNode` children at `maxDepth` and switches to an iterative POSIX `opendir`/`readdir`/`lstat` pass (`st_blocks * 512` allocated size, `st_size` logical size, `st_dev` volume boundary check, no symlink following, cloud exclusion honored).
+- Summarized folders carry `isShallowSummary = true` with accurate total bytes and item counts; opening any summarized folder in the GUI automatically runs a deep scan of that subtree.
+
+### 8. Hotspots First & Pre-Scan Access Precheck (`HotspotCatalog`, `AccessPrecheck`)
+- `HotspotCatalog` curates high-value macOS cleanup locations (`Downloads`, `~/Library/Caches`, Xcode `DerivedData`/`Archives`, Simulator caches, `~/.cache`, `~/.npm/_cacache`, `~/Library/Logs`, Crash Reports, Trash, and iOS Backups) so `scanHotspots` finishes quickly without touching unrelated user documents.
+- `AccessPrecheck` probes standard directories read-only via `AccessPrecheckSheet` (`⌘⇧P`) so macOS TCC prompts can be approved up front before long scans.
+
+### 9. Cloud Drive Exclusion (`CloudDriveClassifier`)
+- Enabled by default (`excludeCloudDrives = true`) across `DiskScanner`, `ClearSpaceApp`, and `ClearSpaceMCP`.
+- Skips `Library/CloudStorage`, `Library/Mobile Documents`, common sync directories (`Dropbox`, `OneDrive`, `Google Drive`, `Box`, `MEGA`, `Nextcloud`, etc.), and un-downloaded iCloud placeholders (`ubiquitousItemDownloadingStatus == .notDownloaded`), while still allowing users to scan a cloud folder directly when selected as the scan root.
+
+### 10. macOS HIG, Accessibility & Finder Reveal
+- Toolbar and tab bar controls render SF Symbols alongside concise text labels with keyboard shortcuts (`⌘1`–`⌘5`, `⌘⇧H`, `⌘⇧Q`, `⌘⇧A`, `⌘⇧P`, `⌘⇧S`).
+- VoiceOver labels, values, traits, and custom actions cover treemap tiles, charts, list rows, and sidebar controls; selected filters show checkmarks (**Differentiate Without Color**), and toast transitions honor `@Environment(\.accessibilityReduceMotion)`.
+- `revealInFinder` tries `NSWorkspace.shared.selectFile(_:inFileViewerRootedAtPath:)`, falls back to `/usr/bin/open -R`, then opens the nearest existing parent folder for stale snapshot paths, explicitly activates Finder, and shows a non-blocking status toast. Row tap gestures exclude trailing `Copy`/`Reveal` buttons to prevent click contention.

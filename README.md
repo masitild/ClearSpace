@@ -29,7 +29,8 @@
 - **Hotspots First (`⌘⇧H`) & Pre-Scan Access Check (`⌘⇧P`)**: Instantly scan the folders where big unneeded files usually hide (`Downloads`, `~/Library/Caches`, Xcode `DerivedData`/`Archives`, Simulator caches, `~/.cache`, `~/.npm/_cacache`, `~/Library/Logs`, Crash Reports, Trash, iOS backups) and pre-approve macOS folder permissions in one sheet before scanning.
 - **Quick Scan (`⌘⇧Q`) & Scan All (`⌘⇧A`)**: Choose **Quick Scan** for a fast upper-folder overview (2–4 levels deep, with exact subtree sizes summed rapidly via POSIX) or **Scan All** for a full deep scan + snapshot + duplicate detection.
 - **Exclude Cloud Drives (On by Default)**: Automatically skips cloud-sync folders (iCloud Drive / `Mobile Documents`, `CloudStorage`, Google Drive, OneDrive, Dropbox, Box, MEGA, Nextcloud, etc.) and un-downloaded iCloud placeholders, with a toggle right in the sidebar, welcome screen, and MCP tools (`exclude_cloud_drives`).
-- **Read-Only MCP Server (`ClearSpaceMCP`)**: Query your disk space directly from Antigravity, Claude Desktop, or other MCP-compatible LLMs using 8 `readOnlyHint: true` tools and the bundled `.agents/skills/clearspace-disk-advisor/SKILL.md` skill.
+- **Accessibility & macOS Design**: Labeled toolbar and tab icons, full VoiceOver labels/values/traits/actions across treemap tiles, charts, lists, and sidebar controls, **Differentiate Without Color** checkmarks on selected filters, **Reduce Motion** support, and reliable `Reveal in Finder` with parent-folder fallback for stale snapshots.
+- **Read-Only MCP Server (`ClearSpaceMCP`)**: Query your disk space directly from Antigravity, Claude Desktop, or other MCP-compatible LLMs using 9 `readOnlyHint: true` tools and the bundled `.agents/skills/clearspace-disk-advisor/SKILL.md` skill.
 - **Least Privilege & Zero Dependencies**: No `sudo`, no network access, no external Swift/Python packages — uses only Apple's built-in frameworks (`AppKit`, `Charts`, `CryptoKit`, `Darwin`, `Foundation`, `Observation`, `SwiftUI`, `UniformTypeIdentifiers`).
 
 ## Defense-in-Depth Safety
@@ -74,6 +75,21 @@ make test
 ```
 
 > **Note on Full Disk Access**: macOS restricts access to protected folders (such as Mail, Messages, or other users' directories). ClearSpace skips restricted folders gracefully and reports the count. Full Disk Access is strictly optional; if you want to inspect everything, grant it in **System Settings → Privacy & Security → Full Disk Access**.
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `⌘⇧H` | Scan Big Unneeded Hotspots First |
+| `⌘⇧Q` | Quick Scan Mac (Upper Folder Levels) |
+| `⌘⇧A` | Scan All (Full Mac + Duplicates) |
+| `⌘O` | Open Folder to Scan |
+| `⌘R` | Rescan Current Location |
+| `⌘1` – `⌘5` | Switch view (`Treemap`, `Breakdown`, `Files`, `Not Needed`, `Duplicates`) |
+| `⌘↑` | Go Up One Folder |
+| `⌘⌥I` | Toggle Inspector Sidebar |
+| `⌘⇧P` | Check Folder Access & Permissions |
+| `⌘⇧S` | Show Safety Policy & Hooks |
 
 ## Documentation
 

@@ -10,6 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Scan Big Unneeded Hotspots First** (`⌘⇧H` / `HotspotCatalog` / `DiskScanner.scanHotspots` / `scan_hotspots` MCP tool): rapidly scans `Downloads`, `~/Library/Caches`, Xcode `DerivedData`/`Archives`, Simulator caches, `~/.cache`, `~/.npm/_cacache`, `~/Library/Logs`, Crash Reports, Trash, and iOS Backups before walking the full disk.
 - **Pre-Scan Folder Access Check** (`⌘⇧P` / `AccessPrecheck` / `AccessPrecheckSheet`): probes standard macOS folders up front so TCC permission prompts can be approved before a scan, with optional Full Disk Access Settings shortcut.
 
+### Fixed
+- **Reveal in Finder reliability**: switches to `NSWorkspace.shared.selectFile(_:inFileViewerRootedAtPath:)` with `/usr/bin/open -R` and nearest-parent-folder fallback for stale snapshots, explicitly activates Finder, adds status toast feedback, and removes SwiftUI row-tap gesture contention around `Reveal`/`Copy` buttons in `JunkExplorerView` and `DuplicatesView`.
+- **Cloud-safe duplicate hashing**: `DuplicateDetector` now skips `allocatedSize == 0` dataless files and checks `CloudDriveClassifier.isCloudOnlyPlaceholder` before opening any `FileHandle`.
+
 ## [0.3.2] - 2026-12-24
 
 ### Added
@@ -19,7 +23,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [0.3.1] - 2026-12-24
 
 ### Added
-- Custom macOS squircle app icon (`AppIcon.icns`) generated with built-in AppKit + `iconutil` via `scripts/generate_icon.swift`, plus `docs/assets/app-icon.png` preview.
+- Custom macOS squircle app icon (`AppIcon.icns`) generated with built-in AppKit direct Apple ICNS encoding via `scripts/generate_icon.swift`, plus `docs/assets/app-icon.png` preview.
 - MIT `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, and macOS GitHub Actions CI (`.github/workflows/ci.yml`).
 - **Scan All (Full Mac + Duplicates)** workflow (`⌘⇧A`, toolbar button, sidebar button, and welcome screen).
 

@@ -33,6 +33,11 @@ Thread-safe hook pipeline enforced inside `ClearSpaceCore`, `ClearSpaceApp`, and
   }
   ```
 
+## Cloud-Download & Least-Privilege Protection
+- **No accidental cloud downloads**: `Exclude Cloud Drives` is ON by default across GUI, `DiskScanner`, and `ClearSpaceMCP`, skipping `Library/CloudStorage`, `Library/Mobile Documents`, common sync folders (`Dropbox`, `OneDrive`, `Google Drive`, `Box`, `MEGA`, `Nextcloud`, etc.), and un-downloaded iCloud placeholder files (`ubiquitousItemDownloadingStatus == .notDownloaded`).
+- **Dataless placeholder guard in `DuplicateDetector`**: skips `allocatedSize == 0` files and re-checks `CloudDriveClassifier.isCloudOnlyPlaceholder` before opening any `FileHandle`, preventing SHA-256 hashing from forcing macOS FileProvider to download gigabytes onto the SSD.
+- **Least-privilege access precheck**: `AccessPrecheck` (`⌘⇧P`) probes standard folders as the current user without `sudo` or mandatory Full Disk Access; restricted locations are skipped gracefully.
+
 ## Phase 2 Requirements (Future Opt-In Deletion)
 When deletion options are eventually added:
 1. Default to **Move to Trash** where possible, with explicit permanent-delete separation.

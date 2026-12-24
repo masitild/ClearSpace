@@ -28,6 +28,19 @@ make test-swift
 make test-mcp
 ```
 
+## macOS HIG & Accessibility Checklist
+
+- Give icon buttons concise visible labels (`.labelStyle(.titleAndIcon)`) or explicit text labels where ambiguous.
+- Provide VoiceOver `.accessibilityLabel`, `.accessibilityValue`, `.accessibilityHint`, and `.accessibilityAddTraits` on custom tiles, charts, and rows.
+- Never convey selection or status by color alone (**Differentiate Without Color** — pair colors with checkmarks, icons, or text).
+- Respect `@Environment(\.accessibilityReduceMotion)` for animations and transitions.
+- Never open dataless cloud placeholder files (`allocatedSize == 0` or `notDownloaded`) during hashing or scanning.
+
+## Git Conventions
+
+- Use **Conventional Commits** (`feat:`, `fix:`, `docs:`, `chore:`, `test:`) with clear, scoped summaries.
+- Keep commits focused and passing `make test` before pushing to `main`.
+
 ## Pull Request Checklist
 
 - [ ] `make test` passes with zero failures and zero new warnings
