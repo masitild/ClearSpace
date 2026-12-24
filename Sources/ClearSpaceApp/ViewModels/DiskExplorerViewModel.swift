@@ -1,0 +1,356 @@
+import AppKit
+import ClearSpaceCore
+import Foundation
+import Observation
+
+enum WorkspaceViewMode: String, CaseIterable, Identifiable {
+    case treemap
+    case breakdown
+    case fileList
+    case notNeeded
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .treemap: return "Treemap"
+        case .breakdown: return "Breakdown"
+        case .fileList: return "Files"
+        case .notNeeded: return "Not Needed"
+        }
+    }
+
+    var sfSymbol: String {
+        switch self {
+        case .treemap: return "square.grid.2x2.fill"
+        case .breakdown: return "chart.pie.fill"
+        case .fileList: return "list.bullet.indent"
+        case .notNeeded: return "sparkles"
+        }
+    }
+}
+
+struct QuickLocation: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let sfSymbol: String
+    let url: URL
+}
+
+@MainActor
+@Observable
+final class DiskExplorerViewModel {
+    // System & safety state
+    var volumeInfo: VolumeInfo = VolumeInfo.current()
+    let safetyGuard = SafetyGuard()
+
+    // Scan state
+    var rootNode: DiskNode?
+    var currentFolder: DiskNode?
+    var navigationStack: [DiskNode] = []
+    var selectedNode: DiskNode?
+    var lastScanURL: URL?
+
+    var isScanning: Bool = false
+    var scanProgress: ScanProgress = ScanProgress()
+    var scanError: String?
+    var inaccessiblePaths: [URL] = []
+    var skippedPermissionCount: Int = 0
+    var lastScanDuration: TimeInterval = 0
+
+    // UI state
+    var activeViewMode: WorkspaceViewMode = .treemap
+    var isInspectorVisible: Bool = true
+    var isSafetySheetPresented: Bool = false
+    var copiedPathBanner: Bool = false
+
+    // Filters
+    var criteria: FilterCriteria = FilterCriteria() {
+        didSet {
+            if criteria != oldValue {
+                recomputeFilteredItems()
+            }
+        }
+    }
+
+    // Cached computed results
+    private(set) var filterResult: FilterResult = FilterResult(
+        items: [],
+        totalMatchedCount: 0,
+        totalMatchedBytes: 0,
+        isTruncated: false
+    )
+    private(set) var categoryStats: [CategoryStat] = []
+    private(set) var extensionStats: [ExtensionStat] = []
+    private(set) var junkSummary: JunkSummary = .empty
+
+    let quickLocations: [QuickLocation]
+
+    private let scanner = DiskScanner()
+    private var scanTask: Task<Void, Never>?
+
+    init() {
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        self.quickLocations = [
+            QuickLocation(
+                id: "home",
+                title: "Home Folder",
+                subtitle: "Recommended overview",
+                sfSymbol: "house.fill",
+                url: home
+            ),
+            QuickLocation(
+                id: "downloads",
+                title: "Downloads",
+                subtitle: "Installers, archives, media",
+                sfSymbol: "arrow.down.circle.fill",
+                url: home.appendingPathComponent("Downloads")
+            ),
+            QuickLocation(
+                id: "library",
+                title: "Library & Caches",
+                subtitle: "App caches, logs, dev builds",
+                sfSymbol: "books.vertical.fill",
+                url: home.appendingPathComponent("Library")
+            ),
+            QuickLocation(
+                id: "documents",
+                title: "Documents",
+                subtitle: "Projects and files",
+                sfSymbol: "doc.fill",
+                url: home.appendingPathComponent("Documents")
+            ),
+            QuickLocation(
+                id: "desktop",
+                title: "Desktop",
+                subtitle: "Desktop clutter",
+                sfSymbol: "menubar.dock.rectangle",
+                url: home.appendingPathComponent("Desktop")
+            ),
+            QuickLocation(
+                id: "applications",
+                title: "Applications",
+                subtitle: "Installed Mac apps",
+                sfSymbol: "app.badge.fill",
+                url: URL(fileURLWithPath: "/Applications")
+            ),
+            QuickLocation(
+                id: "root",
+                title: "Macintosh HD",
+                subtitle: "Full disk (slower)",
+                sfSymbol: "internaldrive.fill",
+                url: URL(fileURLWithPath: "/")
+            ),
+        ]
+    }
+
+    var canNavigateUp: Bool {
+        navigationStack.count > 1
+    }
+
+    var displayedNodes: [DiskNode] {
+        filterResult.items
+    }
+
+    var currentFolderBytes: Int64 {
+        currentFolder?.allocatedSize ?? 0
+    }
+
+    func refreshVolumeInfo() {
+        volumeInfo = VolumeInfo.current(for: lastScanURL ?? URL(fileURLWithPath: "/"))
+    }
+
+    func startScan(url: URL) {
+        cancelScan()
+        let standardized = url.standardizedFileURL
+        lastScanURL = standardized
+        scanError = nil
+        inaccessiblePaths = []
+        skippedPermissionCount = 0
+        scanProgress = ScanProgress(currentPath: standardized.path)
+        isScanning = true
+        refreshVolumeInfo()
+
+        let scannerRef = self.scanner
+        let reportProgress: @Sendable (ScanProgress) -> Void = { [weak self] progress in
+            Task { @MainActor [weak self] in
+                guard let self, self.isScanning else { return }
+                self.scanProgress = progress
+            }
+        }
+        scanTask = Task { [weak self] in
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try await scannerRef.scan(rootURL: standardized, onProgress: reportProgress)
+                }.value
+
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self else { return }
+                    self.applyScanResult(result)
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self?.isScanning = false
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isScanning = false
+                    self.scanError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func cancelScan() {
+        scanTask?.cancel()
+        scanTask = nil
+        isScanning = false
+    }
+
+    func rescanCurrentRoot() {
+        guard let url = lastScanURL ?? rootNode?.url else { return }
+        startScan(url: url)
+    }
+
+    func chooseCustomFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Folder to Inspect (Read-Only)"
+        panel.prompt = "Scan Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        if panel.runModal() == .OK, let selectedURL = panel.url {
+            startScan(url: selectedURL)
+        }
+    }
+
+    private func applyScanResult(_ result: ScanResult) {
+        self.rootNode = result.rootNode
+        self.currentFolder = result.rootNode
+        self.navigationStack = [result.rootNode]
+        self.selectedNode = result.rootNode.children.first
+        self.inaccessiblePaths = result.inaccessiblePaths
+        self.skippedPermissionCount = result.skippedPermissionCount
+        self.lastScanDuration = result.durationSeconds
+        self.isScanning = false
+        self.refreshVolumeInfo()
+        self.recomputeFolderBreakdowns()
+        self.recomputeFilteredItems()
+    }
+
+    func navigateInto(_ node: DiskNode) {
+        guard node.isDirectory else {
+            selectedNode = node
+            return
+        }
+        if let existingIndex = navigationStack.firstIndex(where: { $0.id == node.id }) {
+            navigationStack = Array(navigationStack.prefix(existingIndex + 1))
+        } else {
+            navigationStack.append(node)
+        }
+        currentFolder = node
+        selectedNode = node.children.first
+        recomputeFolderBreakdowns()
+        recomputeFilteredItems()
+    }
+
+    func navigateUp() {
+        guard navigationStack.count > 1 else { return }
+        navigationStack.removeLast()
+        currentFolder = navigationStack.last
+        selectedNode = currentFolder?.children.first
+        recomputeFolderBreakdowns()
+        recomputeFilteredItems()
+    }
+
+    func navigateToBreadcrumb(index: Int) {
+        guard navigationStack.indices.contains(index) else { return }
+        navigationStack = Array(navigationStack.prefix(index + 1))
+        currentFolder = navigationStack.last
+        selectedNode = currentFolder?.children.first
+        recomputeFolderBreakdowns()
+        recomputeFilteredItems()
+    }
+
+    func toggleCategoryFilter(_ category: FileCategory) {
+        if criteria.selectedCategories.contains(category) {
+            criteria.selectedCategories.remove(category)
+        } else {
+            criteria.selectedCategories.insert(category)
+            if criteria.scope == .currentFolder {
+                criteria.scope = .allMatchingFiles
+            }
+        }
+    }
+
+    func toggleExtensionFilter(_ ext: String) {
+        let normalized = ext.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        guard !normalized.isEmpty else { return }
+        if criteria.selectedExtensions.contains(normalized) {
+            criteria.selectedExtensions.remove(normalized)
+        } else {
+            criteria.selectedExtensions.insert(normalized)
+            if criteria.scope == .currentFolder {
+                criteria.scope = .allMatchingFiles
+            }
+        }
+    }
+
+    func toggleJunkCategoryFilter(_ category: JunkCategory) {
+        if criteria.selectedJunkCategories.contains(category) {
+            criteria.selectedJunkCategories.remove(category)
+        } else {
+            criteria.selectedJunkCategories.insert(category)
+            criteria.onlyNotNeeded = true
+            criteria.scope = .allMatchingFiles
+        }
+    }
+
+    func resetFilters() {
+        criteria.reset()
+    }
+
+    func revealInFinder(_ node: DiskNode) {
+        NSWorkspace.shared.activateFileViewerSelecting([node.url])
+    }
+
+    func copyPath(_ node: DiskNode) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(node.url.path, forType: .string)
+        copiedPathBanner = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            self?.copiedPathBanner = false
+        }
+    }
+
+    private func recomputeFolderBreakdowns() {
+        guard let folder = currentFolder else {
+            categoryStats = []
+            extensionStats = []
+            junkSummary = .empty
+            return
+        }
+        categoryStats = NodeFilterEngine.categoryBreakdown(for: folder)
+        extensionStats = NodeFilterEngine.extensionBreakdown(for: folder, limit: 24)
+        junkSummary = NodeFilterEngine.junkBreakdown(for: folder, maxItemsPerGroup: 150)
+    }
+
+    private func recomputeFilteredItems() {
+        guard let root = rootNode, let folder = currentFolder else {
+            filterResult = FilterResult(items: [], totalMatchedCount: 0, totalMatchedBytes: 0, isTruncated: false)
+            return
+        }
+        filterResult = NodeFilterEngine.filteredItems(
+            root: root,
+            currentFolder: folder,
+            criteria: criteria,
+            flatLimit: 500
+        )
+    }
+}

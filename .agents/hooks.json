@@ -1,0 +1,17 @@
+{
+  "deletion-safety-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/deletion_guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

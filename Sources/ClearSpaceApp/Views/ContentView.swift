@@ -1,0 +1,299 @@
+import ClearSpaceCore
+import SwiftUI
+
+struct ContentView: View {
+    @Bindable var viewModel: DiskExplorerViewModel
+
+    var body: some View {
+        NavigationSplitView {
+            SidebarView(viewModel: viewModel)
+                .navigationSplitViewColumnWidth(min: 250, ideal: 280, max: 340)
+        } detail: {
+            VStack(spacing: 0) {
+                if viewModel.isScanning {
+                    scanProgressBanner
+                    Divider()
+                }
+
+                if let error = viewModel.scanError {
+                    scanErrorBanner(error)
+                    Divider()
+                }
+
+                if viewModel.rootNode == nil && !viewModel.isScanning {
+                    welcomeView
+                } else if viewModel.rootNode != nil {
+                    BreadcrumbBar(viewModel: viewModel)
+                    Divider()
+
+                    HStack(spacing: 0) {
+                        workspaceContent
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        if viewModel.isInspectorVisible {
+                            Divider()
+                            InspectorView(viewModel: viewModel)
+                                .frame(width: 280)
+                        }
+                    }
+                } else {
+                    scanningPlaceholder
+                }
+            }
+            .navigationTitle("ClearSpace")
+            .navigationSubtitle(subtitleText)
+            .toolbar {
+                ToolbarItemGroup(placement: .navigation) {
+                    Button {
+                        viewModel.isSafetySheetPresented = true
+                    } label: {
+                        Label("Read-Only Safe Mode", systemImage: "lock.shield.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.green.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("No files can be deleted in Phase 1. Click to inspect active safety hooks.")
+                }
+
+                ToolbarItem(placement: .principal) {
+                    Picker("View Mode", selection: $viewModel.activeViewMode) {
+                        ForEach(WorkspaceViewMode.allCases) { mode in
+                            Label(mode.title, systemImage: mode.sfSymbol)
+                                .tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 390)
+                }
+
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if viewModel.isScanning {
+                        Button {
+                            viewModel.cancelScan()
+                        } label: {
+                            Label("Stop", systemImage: "stop.circle.fill")
+                        }
+                        .help("Stop current scan")
+                    } else {
+                        Button {
+                            if viewModel.lastScanURL != nil {
+                                viewModel.rescanCurrentRoot()
+                            } else {
+                                viewModel.chooseCustomFolder()
+                            }
+                        } label: {
+                            Label(viewModel.lastScanURL != nil ? "Rescan" : "Scan Folder", systemImage: viewModel.lastScanURL != nil ? "arrow.clockwise" : "folder.badge.plus")
+                        }
+                        .help(viewModel.lastScanURL != nil ? "Rescan current location" : "Choose a folder to scan")
+                    }
+
+                    Button {
+                        viewModel.isInspectorVisible.toggle()
+                    } label: {
+                        Label("Inspector", systemImage: "sidebar.right")
+                    }
+                    .help("Toggle item inspector")
+                }
+            }
+            .searchable(text: $viewModel.criteria.searchQuery, placement: .toolbar, prompt: "Filter by file or folder name")
+            .sheet(isPresented: $viewModel.isSafetySheetPresented) {
+                SafetyPolicySheet(viewModel: viewModel)
+            }
+            .overlay(alignment: .bottom) {
+                if viewModel.copiedPathBanner {
+                    Text("Path copied to clipboard")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .shadow(radius: 4)
+                        .padding(.bottom, 14)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: viewModel.copiedPathBanner)
+        }
+    }
+
+    private var subtitleText: String {
+        if let root = viewModel.rootNode {
+            let reclaimed = ByteFormatting.string(from: viewModel.junkSummary.totalReclaimableBytes)
+            return "\(root.url.path) • \(root.formattedSize) • \(reclaimed) potentially unneeded"
+        }
+        return "Strictly read-only disk inspector"
+    }
+
+    @ViewBuilder
+    private var workspaceContent: some View {
+        switch viewModel.activeViewMode {
+        case .treemap:
+            TreemapView(viewModel: viewModel)
+        case .breakdown:
+            BreakdownView(viewModel: viewModel)
+        case .fileList:
+            FileListView(viewModel: viewModel)
+        case .notNeeded:
+            JunkExplorerView(viewModel: viewModel)
+        }
+    }
+
+    private var scanProgressBanner: some View {
+        HStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.small)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text("Scanning \(viewModel.lastScanURL?.lastPathComponent ?? "")…")
+                        .font(.subheadline.weight(.semibold))
+                    Text("\(viewModel.scanProgress.filesScanned.formatted()) files")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("• \(ByteFormatting.string(from: viewModel.scanProgress.totalBytesFound)) found")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    if viewModel.scanProgress.reclaimableBytesFound > 0 {
+                        Text("• \(ByteFormatting.string(from: viewModel.scanProgress.reclaimableBytesFound)) unneeded")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.orange)
+                    }
+                }
+                Text(viewModel.scanProgress.currentPath)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Button("Stop") {
+                viewModel.cancelScan()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color.accentColor.opacity(0.08))
+    }
+
+    private func scanErrorBanner(_ message: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.caption)
+            Spacer()
+            Button("Dismiss") {
+                viewModel.scanError = nil
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.1))
+    }
+
+    private var scanningPlaceholder: some View {
+        VStack(spacing: 14) {
+            ProgressView()
+                .controlSize(.large)
+            Text("Analyzing Disk Space (Read-Only)…")
+                .font(.title3.weight(.semibold))
+            Text("\(viewModel.scanProgress.filesScanned.formatted()) files scanned • \(ByteFormatting.string(from: viewModel.scanProgress.totalBytesFound))")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
+            Text("No files are modified or deleted.")
+                .font(.caption)
+                .foregroundStyle(.green)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var welcomeView: some View {
+        ScrollView {
+            VStack(spacing: 26) {
+                VStack(spacing: 10) {
+                    Image(systemName: "internaldrive.fill")
+                        .font(.system(size: 52))
+                        .foregroundStyle(Color.accentColor)
+                    Text("Inspect Your Mac Disk Space")
+                        .font(.largeTitle.weight(.bold))
+                    Text("Explore what uses space by type, size, file format, and potentially unnecessary files.")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                    Label("Read-Only Mode Active — Nothing can be deleted without future explicit permission hooks", systemImage: "lock.shield.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.green)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.green.opacity(0.12), in: Capsule())
+                }
+                .padding(.top, 36)
+
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
+                    ForEach(viewModel.quickLocations.prefix(4)) { location in
+                        Button {
+                            viewModel.startScan(url: location.url)
+                        } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: location.sfSymbol)
+                                    .font(.title2)
+                                    .foregroundStyle(Color.accentColor)
+                                    .frame(width: 38, height: 38)
+                                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(location.title)
+                                        .font(.headline)
+                                        .foregroundStyle(.primary)
+                                    Text(location.subtitle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Text(location.url.path)
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(14)
+                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .frame(maxWidth: 720)
+
+                HStack(spacing: 12) {
+                    Button {
+                        viewModel.chooseCustomFolder()
+                    } label: {
+                        Label("Choose Any Folder…", systemImage: "folder.badge.plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+
+                    Button {
+                        viewModel.isSafetySheetPresented = true
+                    } label: {
+                        Label("View Safety Hooks", systemImage: "lock.shield")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                }
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity)
+        }
+    }
+}

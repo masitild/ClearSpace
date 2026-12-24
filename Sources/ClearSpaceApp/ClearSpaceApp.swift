@@ -1,0 +1,90 @@
+import AppKit
+import SwiftUI
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApplication.shared.setActivationPolicy(.regular)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+}
+
+@main
+struct ClearSpaceApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var viewModel = DiskExplorerViewModel()
+
+    var body: some Scene {
+        WindowGroup("ClearSpace") {
+            ContentView(viewModel: viewModel)
+                .frame(minWidth: 1080, minHeight: 700)
+        }
+        .defaultSize(width: 1280, height: 820)
+        .windowToolbarStyle(.unified)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Open Folder to Scan…") {
+                    viewModel.chooseCustomFolder()
+                }
+                .keyboardShortcut("o", modifiers: [.command])
+
+                Button("Rescan Current Location") {
+                    viewModel.rescanCurrentRoot()
+                }
+                .keyboardShortcut("r", modifiers: [.command])
+                .disabled(viewModel.rootNode == nil || viewModel.isScanning)
+            }
+
+            CommandMenu("Navigate") {
+                Button("Go Up One Folder") {
+                    viewModel.navigateUp()
+                }
+                .keyboardShortcut(.upArrow, modifiers: [.command])
+                .disabled(!viewModel.canNavigateUp)
+
+                Button("Go Back to Root") {
+                    viewModel.navigateToBreadcrumb(index: 0)
+                }
+                .keyboardShortcut(.home, modifiers: [.command])
+                .disabled(!viewModel.canNavigateUp)
+
+                Divider()
+
+                Button("Treemap View") {
+                    viewModel.activeViewMode = .treemap
+                }
+                .keyboardShortcut("1", modifiers: [.command])
+
+                Button("Breakdown Charts") {
+                    viewModel.activeViewMode = .breakdown
+                }
+                .keyboardShortcut("2", modifiers: [.command])
+
+                Button("Files List") {
+                    viewModel.activeViewMode = .fileList
+                }
+                .keyboardShortcut("3", modifiers: [.command])
+
+                Button("Not Needed Files") {
+                    viewModel.activeViewMode = .notNeeded
+                }
+                .keyboardShortcut("4", modifiers: [.command])
+            }
+
+            CommandMenu("Safety") {
+                Button("Show Safety Policy & Hooks…") {
+                    viewModel.isSafetySheetPresented = true
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+
+                Button("Toggle Inspector") {
+                    viewModel.isInspectorVisible.toggle()
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+            }
+        }
+    }
+}
