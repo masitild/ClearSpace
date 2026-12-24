@@ -222,37 +222,43 @@ struct DuplicatesView: View {
                 VStack(spacing: 0) {
                     ForEach(Array(group.files.enumerated()), id: \.element.id) { idx, node in
                         HStack(spacing: 10) {
-                            Image(systemName: node.category.sfSymbol)
-                                .foregroundStyle(node.category.color)
-                                .frame(width: 18)
+                            HStack(spacing: 10) {
+                                Image(systemName: node.category.sfSymbol)
+                                    .foregroundStyle(node.category.color)
+                                    .frame(width: 18)
 
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(node.name)
-                                        .font(.caption.weight(.medium))
-                                        .lineLimit(1)
-                                    if idx == 0 {
-                                        Text("Oldest")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(.green)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 1)
-                                            .background(Color.green.opacity(0.14), in: Capsule())
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(node.name)
+                                            .font(.caption.weight(.medium))
+                                            .lineLimit(1)
+                                        if idx == 0 {
+                                            Text("Oldest")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.green)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1)
+                                                .background(Color.green.opacity(0.14), in: Capsule())
+                                        }
                                     }
+                                    Text(node.url.path)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
                                 }
-                                Text(node.url.path)
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(.tertiary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+
+                                Spacer()
+
+                                if let mod = node.modificationDate {
+                                    Text(mod.formatted(date: .abbreviated, time: .omitted))
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
                             }
-
-                            Spacer()
-
-                            if let mod = node.modificationDate {
-                                Text(mod.formatted(date: .abbreviated, time: .omitted))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                viewModel.selectedNode = node
                             }
 
                             Button {
@@ -278,10 +284,6 @@ struct DuplicatesView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            viewModel.selectedNode = node
-                        }
 
                         if idx < group.files.count - 1 {
                             Divider()

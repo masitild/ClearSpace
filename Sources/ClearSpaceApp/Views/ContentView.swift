@@ -137,8 +137,8 @@ struct ContentView: View {
                 AccessPrecheckSheet(viewModel: viewModel)
             }
             .overlay(alignment: .bottom) {
-                if viewModel.copiedPathBanner {
-                    Text("Path copied to clipboard")
+                if let toast = viewModel.statusToast {
+                    Text(toast)
                         .font(.caption.weight(.medium))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
@@ -146,9 +146,10 @@ struct ContentView: View {
                         .shadow(radius: 4)
                         .padding(.bottom, 14)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .accessibilityLabel(toast)
                 }
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.copiedPathBanner)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.statusToast)
         }
     }
 

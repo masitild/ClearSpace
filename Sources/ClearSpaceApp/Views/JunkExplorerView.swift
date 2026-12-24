@@ -121,44 +121,50 @@ struct JunkExplorerView: View {
                 LazyVStack(spacing: 0) {
                     ForEach(group.items) { node in
                         HStack(spacing: 10) {
-                            Image(systemName: node.isDirectory ? "folder.fill" : "doc.fill")
-                                .foregroundStyle(node.isDirectory ? Color.accentColor : group.category.color)
-                                .frame(width: 18)
+                            HStack(spacing: 10) {
+                                Image(systemName: node.isDirectory ? "folder.fill" : "doc.fill")
+                                    .foregroundStyle(node.isDirectory ? Color.accentColor : group.category.color)
+                                    .frame(width: 18)
 
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(node.name)
-                                        .font(.subheadline.weight(.medium))
-                                        .lineLimit(1)
-                                    if let safety = node.junkClassification?.safety {
-                                        Text(safety.rawValue)
-                                            .font(.caption2.weight(.medium))
-                                            .foregroundStyle(safety == .highConfidenceSafe ? .green : .orange)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 1)
-                                            .background(
-                                                (safety == .highConfidenceSafe ? Color.green : Color.orange).opacity(0.14),
-                                                in: Capsule()
-                                            )
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(node.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .lineLimit(1)
+                                        if let safety = node.junkClassification?.safety {
+                                            Text(safety.rawValue)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(safety == .highConfidenceSafe ? .green : .orange)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1)
+                                                .background(
+                                                    (safety == .highConfidenceSafe ? Color.green : Color.orange).opacity(0.14),
+                                                    in: Capsule()
+                                                )
+                                        }
                                     }
-                                }
-                                if let reason = node.junkClassification?.reason {
-                                    Text(reason)
+                                    if let reason = node.junkClassification?.reason {
+                                        Text(reason)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text(node.url.path)
                                         .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
                                 }
-                                Text(node.url.path)
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+
+                                Spacer()
+
+                                Text(node.formattedSize)
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .frame(width: 78, alignment: .trailing)
                             }
-
-                            Spacer()
-
-                            Text(node.formattedSize)
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .frame(width: 78, alignment: .trailing)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                viewModel.selectedNode = node
+                            }
 
                             Button {
                                 viewModel.revealInFinder(node)
@@ -168,13 +174,10 @@ struct JunkExplorerView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .accessibilityLabel("Reveal \(node.name) in Finder")
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            viewModel.selectedNode = node
-                        }
 
                         Divider()
                             .padding(.leading, 40)

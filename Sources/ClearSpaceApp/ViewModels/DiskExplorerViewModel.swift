@@ -81,7 +81,7 @@ final class DiskExplorerViewModel {
     var isAccessSheetPresented: Bool = false
     var accessItems: [FolderAccessItem] = []
     var isHotspotsScan: Bool = false
-    var copiedPathBanner: Bool = false
+    var statusToast: String?
 
     // Duplicate detection state
     var duplicateReport: DuplicateReport?
@@ -550,17 +550,74 @@ final class DiskExplorerViewModel {
     }
 
     func revealInFinder(_ node: DiskNode) {
-        NSWorkspace.shared.activateFileViewerSelecting([node.url])
+        let fm = FileManager.default
+        let targetURL = node.url.standardizedFileURL
+
+        if !fm.fileExists(atPath: targetURL.path) {
+            // Stale snapshot or rotated cache: walk up to the nearest existing parent directory.
+            var parent = targetURL.deletingLastPathComponent()
+            while parent.path != "/" && !fm.fileExists(atPath: parent.path) {
+                parent = parent.deletingLastPathComponent()
+            }
+            NSWorkspace.shared.open(parent)
+            activateFinder()
+            showToast("Item no longer exists — opened parent folder in Finder")
+            return
+        }
+
+        let parentPath = targetURL.deletingLastPathComponent().path
+        var revealed = NSWorkspace.shared.selectFile(targetURL.path, inFileViewerRootedAtPath: parentPath)
+
+        if !revealed {
+            revealed = runOpenReveal(path: targetURL.path)
+        }
+
+        if !revealed {
+            let fallbackDir = node.isDirectory ? targetURL : targetURL.deletingLastPathComponent()
+            let opened = NSWorkspace.shared.open(fallbackDir)
+            activateFinder()
+            showToast(opened ? "Opened parent folder in Finder" : "Could not reveal item in Finder")
+            return
+        }
+
+        activateFinder()
+        showToast("Revealed in Finder")
     }
 
     func copyPath(_ node: DiskNode) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(node.url.path, forType: .string)
-        copiedPathBanner = true
+        showToast("Path copied to clipboard")
+    }
+
+    private func showToast(_ message: String) {
+        statusToast = message
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(1.5))
-            self?.copiedPathBanner = false
+            try? await Task.sleep(for: .seconds(2.0))
+            if self?.statusToast == message {
+                self?.statusToast = nil
+            }
+        }
+    }
+
+    private func activateFinder() {
+        NSRunningApplication
+            .runningApplications(withBundleIdentifier: "com.apple.finder")
+            .first?
+            .activate(options: [])
+    }
+
+    private func runOpenReveal(path: String) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = ["-R", path]
+        do {
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus == 0
+        } catch {
+            return false
         }
     }
 
