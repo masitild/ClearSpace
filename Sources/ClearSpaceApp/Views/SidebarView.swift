@@ -11,13 +11,26 @@ struct SidebarView: View {
 
                 VStack(alignment: .leading, spacing: 7) {
                     Button {
+                        viewModel.startHotspotsScan()
+                    } label: {
+                        Label("Scan Hotspots First (Fast)", systemImage: "flame.fill")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    .disabled(viewModel.isAnyScanRunning)
+                    .help("Scans Downloads, Caches, Xcode DerivedData, Logs, Trash, and Backups first (⌘⇧H)")
+                    .accessibilityHint("Scans the folders where large unneeded files usually live.")
+
+                    Button {
                         viewModel.startQuickScanAll()
                     } label: {
                         Label("Quick Scan (Upper Folders)", systemImage: "bolt.fill")
                             .font(.caption.weight(.semibold))
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
                     .controlSize(.regular)
                     .disabled(viewModel.isAnyScanRunning)
                     .help("Fast scan of Macintosh HD showing the top \(viewModel.quickScanDepth) folder levels (⌘⇧Q)")
@@ -71,6 +84,19 @@ struct SidebarView: View {
                     }
                     .padding(8)
                     .background(Color(nsColor: .controlBackgroundColor).opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
+
+                    Button {
+                        viewModel.isAccessSheetPresented = true
+                        viewModel.refreshAccessStatus()
+                    } label: {
+                        Label("Check Folder Access…", systemImage: "hand.raised.fill")
+                            .font(.caption)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Pre-check and request macOS folder permissions before scanning (⌘⇧P)")
+                    .accessibilityHint("Opens folder access status and optional Full Disk Access guidance.")
                 }
 
                 locationsSection

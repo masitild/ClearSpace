@@ -41,6 +41,7 @@ All tools carry `readOnlyHint: true` and `destructiveHint: false`. Scan results 
 | :--- | :--- | :--- |
 | `get_volume_status` | Total, used, and free space on the Mac volume + safety mode | `path` (default `/`) |
 | `get_safety_status` | Active `SafetyGuard` hooks, audit log, and protected-path check | `check_path` (optional) |
+| `scan_hotspots` | Fast scan of high-value cleanup folders (`Downloads`, `Caches`, `DerivedData`, `Logs`, `Trash`, Backups) | `home_directory` (default `~`), `exclude_cloud_drives`, `top_items_limit` |
 | `scan_directory` | Read-only scan & cache summary with top items and categories | `path` (default `~`), `exclude_cloud_drives` (default `true`), `max_depth` (optional Quick Scan), `force_rescan`, `top_items_limit` |
 | `list_largest_items` | Largest items with optional type, size, extension, search, and junk filters | `path`, `category`, `min_size_mb`, `max_size_mb`, `extensions`, `only_not_needed`, `junk_category`, `search`, `scope`, `limit` |
 | `find_not_needed_files` | Reclaimable files grouped by junk category (no double-counting) | `path`, `junk_category`, `items_per_group`, `force_rescan` |

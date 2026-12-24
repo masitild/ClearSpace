@@ -78,6 +78,16 @@ struct BreadcrumbBar: View {
                 )
             }
 
+            if viewModel.isHotspotsScan {
+                Label("Hotspots", systemImage: "flame.fill")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.orange.opacity(0.12), in: Capsule())
+                    .help("Showing high-value cleanup folders: Downloads, Caches, Xcode DerivedData, Logs, Trash, and Backups.")
+            }
+
             if let depth = viewModel.activeScanMaxDepth, let rootURL = viewModel.rootNode?.url {
                 HStack(spacing: 5) {
                     Label("Quick (\(depth) levels)", systemImage: "bolt.fill")

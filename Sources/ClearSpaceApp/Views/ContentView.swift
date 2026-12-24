@@ -77,6 +77,15 @@ struct ContentView: View {
                         .accessibilityLabel("Stop active scans")
                     } else {
                         Button {
+                            viewModel.startHotspotsScan()
+                        } label: {
+                            Label("Hotspots", systemImage: "flame.fill")
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .help("Scan big unneeded folders first: Downloads, Caches, DerivedData, Logs, Trash (⌘⇧H)")
+                        .accessibilityLabel("Scan Hotspots")
+
+                        Button {
                             viewModel.startQuickScanAll()
                         } label: {
                             Label("Quick Scan", systemImage: "bolt.fill")
@@ -123,6 +132,9 @@ struct ContentView: View {
             .searchable(text: $viewModel.criteria.searchQuery, placement: .toolbar, prompt: "Filter by file or folder name")
             .sheet(isPresented: $viewModel.isSafetySheetPresented) {
                 SafetyPolicySheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $viewModel.isAccessSheetPresented) {
+                AccessPrecheckSheet(viewModel: viewModel)
             }
             .overlay(alignment: .bottom) {
                 if viewModel.copiedPathBanner {
@@ -340,11 +352,19 @@ struct ContentView: View {
                 VStack(spacing: 12) {
                     HStack(spacing: 12) {
                         Button {
-                            viewModel.startQuickScanAll()
+                            viewModel.startHotspotsScan()
                         } label: {
-                            Label("Quick Scan Mac (Fast)", systemImage: "bolt.fill")
+                            Label("Scan Hotspots First (Fast)", systemImage: "flame.fill")
                         }
                         .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+
+                        Button {
+                            viewModel.startQuickScanAll()
+                        } label: {
+                            Label("Quick Scan Mac", systemImage: "bolt.fill")
+                        }
+                        .buttonStyle(.bordered)
                         .controlSize(.large)
 
                         Button {
@@ -354,22 +374,30 @@ struct ContentView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.large)
+                    }
 
+                    HStack(spacing: 12) {
                         Button {
                             viewModel.chooseCustomFolder()
                         } label: {
                             Label("Choose Any Folder…", systemImage: "folder.badge.plus")
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.large)
+
+                        Button {
+                            viewModel.isAccessSheetPresented = true
+                            viewModel.refreshAccessStatus()
+                        } label: {
+                            Label("Pre-Check Access…", systemImage: "hand.raised.fill")
+                        }
+                        .buttonStyle(.bordered)
 
                         Button {
                             viewModel.isSafetySheetPresented = true
                         } label: {
-                            Label("View Safety Hooks", systemImage: "lock.shield")
+                            Label("Safety Hooks", systemImage: "lock.shield")
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.large)
                     }
 
                     Toggle("Exclude Cloud Drives (iCloud, Google Drive, OneDrive, Dropbox)", isOn: $viewModel.excludeCloudDrives)

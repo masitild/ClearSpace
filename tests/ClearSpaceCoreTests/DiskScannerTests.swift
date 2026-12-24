@@ -108,6 +108,35 @@ enum DiskScannerTests {
             runner.expect(fullB?.isShallowSummary == false, "Full scan must materialize full tree")
             runner.expectEqual(fullB?.children.first?.name, "c")
         }
+
+        await runner.test("DiskScanner: scanHotspots targets high-value unneeded folders and skips Documents") {
+            let fm = FileManager.default
+            let home = URL(fileURLWithPath: "/tmp/clearspace-hotspots-\(UUID().uuidString)")
+            let downloads = home.appendingPathComponent("Downloads")
+            let caches = home.appendingPathComponent("Library/Caches")
+            let logs = home.appendingPathComponent("Library/Logs")
+            let trash = home.appendingPathComponent(".Trash")
+            let docs = home.appendingPathComponent("Documents")
+
+            for dir in [downloads, caches, logs, trash, docs] {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            }
+            try Data(repeating: 0x01, count: 16_384).write(to: downloads.appendingPathComponent("big.dmg"))
+            try Data(repeating: 0x02, count: 16_384).write(to: caches.appendingPathComponent("app.cache"))
+            try Data(repeating: 0x03, count: 8_192).write(to: logs.appendingPathComponent("old.log"))
+            try Data(repeating: 0x04, count: 8_192).write(to: trash.appendingPathComponent("old.zip"))
+            try Data(repeating: 0x05, count: 65_536).write(to: docs.appendingPathComponent("private.pdf"))
+
+            let result = try await DiskScanner().scanHotspots(homeDirectory: home.path)
+            runner.expectEqual(result.rootNode.name, "Big Unneeded Hotspots")
+            runner.expectEqual(result.totalFilesScanned, 4, "Should scan only hotspot folders, not Documents/private.pdf")
+            runner.expectEqual(Set(result.rootNode.children.map(\.name)), Set(["Downloads", "App & System Caches", "Application Logs", "Trash"]))
+
+            runner.expectEqual(AccessPrecheck.checkAccess(for: downloads), .accessible)
+            runner.expectEqual(AccessPrecheck.checkAccess(for: home.appendingPathComponent("DoesNotExist")), .notPresent)
+            let items = AccessPrecheck.inspectStandardLocations(homeDirectory: home.path)
+            runner.expect(items.contains { $0.id == "downloads" && $0.status == .accessible })
+        }
     }
 
     private static func createFixtureDirectory() throws -> URL {

@@ -78,6 +78,9 @@ final class DiskExplorerViewModel {
     var activeViewMode: WorkspaceViewMode = .treemap
     var isInspectorVisible: Bool = true
     var isSafetySheetPresented: Bool = false
+    var isAccessSheetPresented: Bool = false
+    var accessItems: [FolderAccessItem] = []
+    var isHotspotsScan: Bool = false
     var copiedPathBanner: Bool = false
 
     // Duplicate detection state
@@ -221,6 +224,71 @@ final class DiskExplorerViewModel {
 
     var isAnyScanRunning: Bool {
         isScanning || isScanningDuplicates
+    }
+
+    func refreshAccessStatus() {
+        Task { [weak self] in
+            let items = await Task.detached(priority: .userInitiated) {
+                AccessPrecheck.inspectStandardLocations()
+            }.value
+            self?.accessItems = items
+        }
+    }
+
+    func openFullDiskAccessSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    func startHotspotsScan() {
+        cancelScan()
+        let homeURL = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL
+        lastScanURL = homeURL
+        scanError = nil
+        inaccessiblePaths = []
+        skippedPermissionCount = 0
+        excludedCloudDriveCount = 0
+        excludedCloudDrivePaths = []
+        activeScanMaxDepth = nil
+        isHotspotsScan = true
+        scanProgress = ScanProgress(currentPath: "Big Unneeded Hotspots")
+        isScanning = true
+        refreshVolumeInfo()
+
+        let options = ScanOptions(excludeCloudDrives: excludeCloudDrives, maxDepth: nil)
+        let scannerRef = self.scanner
+        let reportProgress: @Sendable (ScanProgress) -> Void = { [weak self] progress in
+            Task { @MainActor [weak self] in
+                guard let self, self.isScanning else { return }
+                self.scanProgress = progress
+            }
+        }
+        scanTask = Task { [weak self] in
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try await scannerRef.scanHotspots(options: options, onProgress: reportProgress)
+                }.value
+
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self else { return }
+                    // Do not overwrite the full Home Folder snapshot with a virtual Hotspots scan.
+                    self.applyScanResult(result, capturedAt: Date(), fromSnapshot: false, hotspots: true)
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self?.isScanning = false
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isScanning = false
+                    self.scanError = error.localizedDescription
+                }
+            }
+        }
     }
 
     func startScanAll() {
@@ -380,11 +448,12 @@ final class DiskExplorerViewModel {
         }
     }
 
-    private func applyScanResult(_ result: ScanResult, capturedAt: Date, fromSnapshot: Bool) {
+    private func applyScanResult(_ result: ScanResult, capturedAt: Date, fromSnapshot: Bool, hotspots: Bool = false) {
         self.cancelDuplicateScan()
         self.duplicateReport = nil
         self.duplicateError = nil
         self.duplicateProgress = DuplicateScanProgress()
+        self.isHotspotsScan = hotspots
         self.rootNode = result.rootNode
         self.currentFolder = result.rootNode
         self.navigationStack = [result.rootNode]

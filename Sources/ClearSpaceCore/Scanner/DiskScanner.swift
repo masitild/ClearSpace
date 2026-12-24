@@ -171,6 +171,127 @@ public final class DiskScanner: Sendable {
         )
     }
 
+    /// Rapidly scans high-value macOS cleanup hotspots (Downloads, Caches, DerivedData, Logs, Trash, etc.)
+    /// without walking unrelated user documents or cloud folders.
+    public func scanHotspots(
+        homeDirectory: String = NSHomeDirectory(),
+        options: ScanOptions = ScanOptions(),
+        onProgress: (@Sendable (ScanProgress) -> Void)? = nil
+    ) async throws -> ScanResult {
+        let startTime = CFAbsoluteTimeGetCurrent()
+        let hotspots = HotspotCatalog.existingHotspots(homeDirectory: homeDirectory)
+
+        var childNodes: [DiskNode] = []
+        var totalFiles = 0
+        var totalDirs = 0
+        var totalSkipped = 0
+        var inaccessible: [URL] = []
+        var totalExcludedCloud = 0
+        var excludedCloudPaths: [URL] = []
+
+        for hotspot in hotspots {
+            try Task.checkCancellation()
+            let baseFiles = totalFiles
+            let baseDirs = totalDirs
+            let baseBytes = childNodes.reduce(Int64(0)) { $0 + $1.allocatedSize }
+            let baseReclaimable = childNodes.reduce(Int64(0)) { $0 + $1.reclaimableSize }
+            let baseSkipped = totalSkipped
+            let baseExcluded = totalExcludedCloud
+
+            do {
+                let res = try await scan(
+                    rootURL: hotspot.url,
+                    options: options
+                ) { p in
+                    onProgress?(
+                        ScanProgress(
+                            filesScanned: baseFiles + p.filesScanned,
+                            directoriesScanned: baseDirs + p.directoriesScanned,
+                            totalBytesFound: baseBytes + p.totalBytesFound,
+                            reclaimableBytesFound: baseReclaimable + p.reclaimableBytesFound,
+                            skippedPermissionCount: baseSkipped + p.skippedPermissionCount,
+                            excludedCloudDriveCount: baseExcluded + p.excludedCloudDriveCount,
+                            currentPath: p.currentPath
+                        )
+                    )
+                }
+
+                // Present each hotspot with its friendly display name while keeping its real URL.
+                let namedNode = DiskNode(
+                    name: hotspot.title,
+                    url: res.rootNode.url,
+                    isDirectory: true,
+                    isPackage: res.rootNode.isPackage,
+                    allocatedSize: res.rootNode.allocatedSize,
+                    logicalSize: res.rootNode.logicalSize,
+                    fileCount: res.rootNode.fileCount,
+                    modificationDate: res.rootNode.modificationDate,
+                    junkClassification: res.rootNode.junkClassification,
+                    reclaimableSize: res.rootNode.reclaimableSize,
+                    isShallowSummary: res.rootNode.isShallowSummary,
+                    children: res.rootNode.children
+                )
+                childNodes.append(namedNode)
+                totalFiles += res.totalFilesScanned
+                totalDirs += res.totalDirectoriesScanned
+                totalSkipped += res.skippedPermissionCount
+                inaccessible.append(contentsOf: res.inaccessiblePaths.prefix(max(0, 50 - inaccessible.count)))
+                totalExcludedCloud += res.excludedCloudDriveCount
+                excludedCloudPaths.append(contentsOf: res.excludedCloudDrivePaths.prefix(max(0, 50 - excludedCloudPaths.count)))
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                totalSkipped += 1
+                if inaccessible.count < 50 {
+                    inaccessible.append(hotspot.url)
+                }
+            }
+        }
+
+        childNodes.sort { $0.allocatedSize > $1.allocatedSize }
+        let sumAllocated = childNodes.reduce(Int64(0)) { $0 + $1.allocatedSize }
+        let sumLogical = childNodes.reduce(Int64(0)) { $0 + $1.logicalSize }
+        let sumFiles = childNodes.reduce(0) { $0 + $1.fileCount }
+        let sumReclaimable = childNodes.reduce(Int64(0)) { $0 + $1.reclaimableSize }
+        let duration = max(0, CFAbsoluteTimeGetCurrent() - startTime)
+
+        let virtualRoot = DiskNode(
+            name: "Big Unneeded Hotspots",
+            url: URL(fileURLWithPath: homeDirectory).standardizedFileURL,
+            isDirectory: true,
+            allocatedSize: sumAllocated,
+            logicalSize: sumLogical,
+            fileCount: sumFiles,
+            reclaimableSize: sumReclaimable,
+            children: childNodes
+        )
+
+        onProgress?(
+            ScanProgress(
+                filesScanned: totalFiles,
+                directoriesScanned: totalDirs,
+                totalBytesFound: sumAllocated,
+                reclaimableBytesFound: sumReclaimable,
+                skippedPermissionCount: totalSkipped,
+                excludedCloudDriveCount: totalExcludedCloud,
+                currentPath: virtualRoot.url.path
+            )
+        )
+
+        return ScanResult(
+            rootNode: virtualRoot,
+            totalFilesScanned: totalFiles,
+            totalDirectoriesScanned: totalDirs,
+            skippedPermissionCount: totalSkipped,
+            inaccessiblePaths: inaccessible,
+            excludedCloudDriveCount: totalExcludedCloud,
+            excludedCloudDrivePaths: excludedCloudPaths,
+            maxDepth: options.maxDepth,
+            excludedCloudDrives: options.excludeCloudDrives,
+            durationSeconds: duration
+        )
+    }
+
     private func scanDirectory(
         url: URL,
         values: URLResourceValues?,

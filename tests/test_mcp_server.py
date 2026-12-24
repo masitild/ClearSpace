@@ -121,6 +121,7 @@ class TestClearSpaceMCPServer(unittest.TestCase):
         for expected in (
             "get_volume_status",
             "get_safety_status",
+            "scan_hotspots",
             "scan_directory",
             "list_largest_items",
             "find_not_needed_files",
@@ -227,6 +228,24 @@ class TestClearSpaceMCPServer(unittest.TestCase):
         self.assertEqual(quick["max_depth"], 1)
         self.assertEqual(quick["total_files_scanned"], 5)
         self.assertGreater(quick["total_allocated_bytes"], 300_000)
+
+    def test_scan_hotspots_tool(self) -> None:
+        mock_home = os.path.join("/tmp", f"clearspace-mcp-home-{uuid.uuid4().hex}")
+        os.makedirs(os.path.join(mock_home, "Downloads"), exist_ok=True)
+        os.makedirs(os.path.join(mock_home, "Library", "Caches"), exist_ok=True)
+        os.makedirs(os.path.join(mock_home, "Documents"), exist_ok=True)
+        with open(os.path.join(mock_home, "Downloads", "big.dmg"), "wb") as f:
+            f.write(b"D" * 16_384)
+        with open(os.path.join(mock_home, "Library", "Caches", "cache.bin"), "wb") as f:
+            f.write(b"C" * 16_384)
+        with open(os.path.join(mock_home, "Documents", "private.pdf"), "wb") as f:
+            f.write(b"P" * 32_768)
+
+        res = self.client.call_tool("scan_hotspots", {"home_directory": mock_home})
+        self.assertTrue(res["read_only"])
+        self.assertEqual(res["total_files_scanned"], 2)
+        names = {item["name"] for item in res["top_items"]}
+        self.assertEqual(names, {"Downloads", "App & System Caches"})
 
 
 if __name__ == "__main__":

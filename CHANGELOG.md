@@ -4,6 +4,12 @@ All notable changes to ClearSpace are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.3] - 2026-12-24
+
+### Added
+- **Scan Big Unneeded Hotspots First** (`⌘⇧H` / `HotspotCatalog` / `DiskScanner.scanHotspots` / `scan_hotspots` MCP tool): rapidly scans `Downloads`, `~/Library/Caches`, Xcode `DerivedData`/`Archives`, Simulator caches, `~/.cache`, `~/.npm/_cacache`, `~/Library/Logs`, Crash Reports, Trash, and iOS Backups before walking the full disk.
+- **Pre-Scan Folder Access Check** (`⌘⇧P` / `AccessPrecheck` / `AccessPrecheckSheet`): probes standard macOS folders up front so TCC permission prompts can be approved before a scan, with optional Full Disk Access Settings shortcut.
+
 ## [0.3.2] - 2026-12-24
 
 ### Added

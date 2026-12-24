@@ -19,7 +19,7 @@ Use this skill whenever the user asks questions about what is using space on the
 ## Recommended Investigation Workflow
 
 1. **Check disk headroom**: Call `get_volume_status` to show total, used, and free space.
-2. **Scan or load snapshot** (default `~`, or `~/Downloads`, `~/Library`, etc.): Call `list_snapshots` to see already-saved locations, or call `scan_directory` — results are cached in memory AND persisted on disk (LZFSE snapshots shared with the GUI) for instant follow-ups.
+2. **Start with hotspots or snapshots**: Call `scan_hotspots` to quickly check `Downloads`, `Caches`, `DerivedData`, `Logs`, `Trash`, and Backups, or call `list_snapshots` to see already-saved locations. Call `scan_directory` when inspecting a specific folder (`exclude_cloud_drives` defaults to `true`, and `max_depth` gives a fast upper-level overview).
 3. **Drill into the user's question**:
    - *"What's taking up space?"* → `get_space_breakdown` + `list_largest_items` (limit 15–25).
    - *"What can I safely clean up?"* → `find_not_needed_files` (group by `appCaches`, `developerArtifacts`, `logsAndDiagnostics`, `installersAndDiskImages`, `trash`, `tempAndMetadata`).

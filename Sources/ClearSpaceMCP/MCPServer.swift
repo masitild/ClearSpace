@@ -45,7 +45,7 @@ actor MCPServer {
                 ]),
                 "instructions": .string(
                     "ClearSpace MCP is strictly read-only. Nothing can be deleted or modified. " +
-                    "Use scan_directory, list_snapshots, list_largest_items, find_not_needed_files, " +
+                    "Use scan_hotspots, scan_directory, list_snapshots, list_largest_items, find_not_needed_files, " +
                     "find_duplicate_files, get_space_breakdown, get_volume_status, and get_safety_status " +
                     "to answer questions about macOS disk usage."
                 ),
@@ -160,6 +160,19 @@ actor MCPServer {
                             "type": .string("string"),
                             "description": .string("Optional path to test against ProtectedSystemPathHook."),
                         ])
+                    ]),
+                ]),
+                "annotations": readOnlyAnnotations(),
+            ]),
+            .object([
+                "name": .string("scan_hotspots"),
+                "description": .string("Fast read-only scan of high-value macOS cleanup hotspots (Downloads, Caches, Xcode DerivedData/Archives, Simulator Caches, Logs, Crash Reports, Trash, iOS Backups) without walking unrelated user documents."),
+                "inputSchema": .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "home_directory": .object(["type": .string("string"), "description": .string("Optional home directory override (default: '~').")]),
+                        "exclude_cloud_drives": .object(["type": .string("boolean"), "description": .string("Skip cloud-sync folders and un-downloaded placeholders (default: true).")]),
+                        "top_items_limit": .object(["type": .string("integer"), "description": .string("Number of largest hotspots to return (default: 15, max: 50).")]),
                     ]),
                 ]),
                 "annotations": readOnlyAnnotations(),
@@ -295,6 +308,17 @@ actor MCPServer {
             case "get_safety_status":
                 let checkPath = args["check_path"]?.stringValue
                 result = MCPResponseBuilder.toolJSONResult(safetyStatusJSON(checkPath: checkPath))
+
+            case "scan_hotspots":
+                let rawHome = args["home_directory"]?.stringValue ?? "~"
+                let homePath = resolveURL(rawHome).path
+                let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
+                let limit = min(50, max(1, args["top_items_limit"]?.intValue ?? 15))
+                let options = ScanOptions(excludeCloudDrives: excludeCloud, maxDepth: nil)
+                let scan = try await scanner.scanHotspots(homeDirectory: homePath, options: options)
+                result = MCPResponseBuilder.toolJSONResult(
+                    scanSummaryJSON(scan, topItemsLimit: limit, fromSnapshot: false, capturedAt: Date())
+                )
 
             case "scan_directory":
                 let rawPath = args["path"]?.stringValue ?? "~"
