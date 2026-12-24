@@ -1,0 +1,65 @@
+# MCP & Agentic LLM Integration (`ClearSpaceMCP`)
+
+`ClearSpaceMCP` is a native Swift, zero-dependency, **strictly read-only** [Model Context Protocol](https://modelcontextprotocol.io) server over stdio. It lets you query your Mac's disk space using Antigravity, Claude Desktop, or any MCP-compatible LLM client.
+
+## Build the MCP Binary
+
+```bash
+bash scripts/build_app.sh
+```
+
+This packages both:
+- `build/ClearSpace.app` (native macOS SwiftUI GUI)
+- `build/ClearSpaceMCP` (stdio MCP server binary)
+
+## Configuration
+
+### Antigravity (`~/.gemini/config/mcp_config.json`)
+Copy the configuration from [mcp/mcp_config.example.json](../mcp/mcp_config.example.json):
+
+```json
+{
+  "mcpServers": {
+    "clearspace": {
+      "command": "/Users/Mati/Documents/Cleanup/build/ClearSpaceMCP",
+      "args": []
+    }
+  }
+}
+```
+
+### Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json`)
+Use the exact same `mcpServers.clearspace` block shown above, then restart Claude Desktop.
+
+> **Full Disk Access**: To let `ClearSpaceMCP` inspect restricted macOS directories (such as Mail or Messages), grant Full Disk Access to `ClearSpaceMCP` (or your host terminal/app) in **System Settings → Privacy & Security → Full Disk Access**.
+
+## Read-Only Tools Reference
+
+All tools carry `readOnlyHint: true` and `destructiveHint: false`. Scan results are cached in memory per directory path for fast follow-up questions (pass `force_rescan: true` to refresh).
+
+| Tool | Purpose | Key Parameters |
+| :--- | :--- | :--- |
+| `get_volume_status` | Total, used, and free space on the Mac volume + safety mode | `path` (default `/`) |
+| `get_safety_status` | Active `SafetyGuard` hooks, audit log, and protected-path check | `check_path` (optional) |
+| `scan_directory` | Read-only scan & cache summary with top items and categories | `path` (default `~`), `force_rescan`, `top_items_limit` |
+| `list_largest_items` | Largest items with optional type, size, extension, search, and junk filters | `path`, `category`, `min_size_mb`, `max_size_mb`, `extensions`, `only_not_needed`, `junk_category`, `search`, `scope`, `limit` |
+| `find_not_needed_files` | Reclaimable files grouped by junk category (no double-counting) | `path`, `junk_category`, `items_per_group`, `force_rescan` |
+| `get_space_breakdown` | Space totals by `FileCategory` and top file formats (extensions) | `path`, `extensions_limit`, `force_rescan` |
+
+## Resources
+
+| URI | MIME Type | Description |
+| :--- | :--- | :--- |
+| `clearspace://volume/status` | `application/json` | Boot volume capacity, used, and available space |
+| `clearspace://safety/policy` | `application/json` | Active `SafetyGuard` mode, hooks, and audit log |
+
+## Example Questions You Can Ask an LLM
+
+- *"How much free space is left on my Mac, and what are the top 10 biggest folders in my home directory?"*
+- *"Find all `.dmg`, `.pkg`, and `.zip` files larger than 100 MB under `~/Downloads`."*
+- *"Show me caches and developer build artifacts I can safely review to free up space."*
+- *"Is `/Users/Mati/Library` protected by ClearSpace's safety hooks?"*
+
+## Workspace Agent Skill
+
+This repository includes [.agents/skills/clearspace-disk-advisor/SKILL.md](../.agents/skills/clearspace-disk-advisor/SKILL.md), which instructs compatible coding agents to use `ClearSpaceMCP` tools safely, distinguish `Safe Cache` vs `Review Recommended`, and never run deletion commands.

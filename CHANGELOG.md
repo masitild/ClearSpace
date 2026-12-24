@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to ClearSpace are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.2.0] - 2026-12-24
+
+### Added
+- **Read-only MCP server (`ClearSpaceMCP`)**: zero-dependency JSON-RPC 2.0 stdio server exposing `get_volume_status`, `get_safety_status`, `scan_directory`, `list_largest_items`, `find_not_needed_files`, and `get_space_breakdown`, plus `clearspace://volume/status` and `clearspace://safety/policy` resources.
+- **Agentic skill**: `.agents/skills/clearspace-disk-advisor/SKILL.md` for LLM-guided read-only disk analysis.
+- **MCP config template**: `mcp/mcp_config.example.json`.
+- **Documentation suite**: `docs/ARCHITECTURE.md`, `docs/SAFETY.md`, `docs/MCP_AND_AGENTS.md`, and `CHANGELOG.md`.
+- **MCP integration tests**: `tests/test_mcp_server.py`.
+
+### Changed
+- `scripts/build_app.sh` now builds and packages both `build/ClearSpace.app` and `build/ClearSpaceMCP`.
+- `Makefile` now includes `mcp` and `test-mcp` targets.
+
+## [0.1.0] - 2026-12-24
+
+### Added
+- **Workspace deletion safety hook** (`.agents/hooks.json` + `.agents/hooks/deletion_guard.py`) enforcing `force_ask` and explicit `"WILL DELETE"` warnings for destructive shell commands, destructive API writes into `Sources/`, and edits to hook files.
+- **In-app `SafetyGuard`** with `.readOnlyLocked`, `ProtectedSystemPathHook`, `ExplicitDisclosureHook`, and append-only audit log.
+- **`ClearSpaceCore`** library: `DiskScanner` (APFS allocated size, symlink-loop and volume-boundary safe), `FileCategory`, `JunkClassifier`, `NodeFilterEngine`, `VolumeInfo`, and `TreemapLayout` (squarified treemap).
+- **`ClearSpaceApp`** native macOS SwiftUI GUI: interactive Treemap, Swift Charts Breakdown, sortable Files List (hierarchy & flat recursive), Not Needed Explorer, Inspector, and Safety Policy sheet.
+- **Tests & static audit**: `tests/test_deletion_guard.py` and `ClearSpaceTestRunner` (including static check asserting zero destructive APIs in `Sources/`).

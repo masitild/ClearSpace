@@ -16,6 +16,10 @@ let package = Package(
             name: "ClearSpaceApp",
             targets: ["ClearSpaceApp"]
         ),
+        .executable(
+            name: "ClearSpaceMCP",
+            targets: ["ClearSpaceMCP"]
+        ),
     ],
     targets: [
         .target(
@@ -26,9 +30,13 @@ let package = Package(
             dependencies: ["ClearSpaceCore"]
         ),
         .executableTarget(
+            name: "ClearSpaceMCP",
+            dependencies: ["ClearSpaceCore"]
+        ),
+        .executableTarget(
             name: "ClearSpaceTestRunner",
             dependencies: ["ClearSpaceCore"],
-            path: "Tests/ClearSpaceCoreTests"
+            path: "tests/ClearSpaceCoreTests"
         ),
     ]
 )
