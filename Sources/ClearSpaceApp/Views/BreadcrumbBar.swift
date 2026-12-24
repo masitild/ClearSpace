@@ -61,12 +61,13 @@ struct BreadcrumbBar: View {
                     Button {
                         viewModel.rescanCurrentRoot()
                     } label: {
-                        Image(systemName: "arrow.clockwise")
+                        Label("Refresh", systemImage: "arrow.clockwise")
                             .font(.caption2.weight(.semibold))
                     }
                     .buttonStyle(.borderless)
                     .disabled(viewModel.isScanning)
                     .help("Rescan this location from disk (⌘R)")
+                    .accessibilityLabel("Refresh snapshot from disk")
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)

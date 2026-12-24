@@ -84,8 +84,8 @@ class TestDeletionGuard(unittest.TestCase):
 
     def test_hook_self_protection(self) -> None:
         for path in [
-            "/Users/Mati/Documents/Cleanup/.agents/hooks.json",
-            "/Users/Mati/Documents/Cleanup/.agents/hooks/deletion_guard.py",
+            "/workspace/ClearSpace/.agents/hooks.json",
+            "/workspace/ClearSpace/.agents/hooks/deletion_guard.py",
             ".agents/hooks.json",
         ]:
             with self.subTest(path=path):
@@ -94,7 +94,7 @@ class TestDeletionGuard(unittest.TestCase):
                 self.assertIn("safety hook", res["reason"].lower())
 
     def test_sources_destructive_api_blocked(self) -> None:
-        path = "/Users/Mati/Documents/Cleanup/Sources/ClearSpaceApp/Cleaner.swift"
+        path = "/workspace/ClearSpace/Sources/ClearSpaceApp/Cleaner.swift"
         res = deletion_guard.evaluate_hook_payload(
             make_write_payload(path, "try FileManager.default.removeItem(at: url)")
         )
@@ -108,7 +108,7 @@ class TestDeletionGuard(unittest.TestCase):
         self.assertIn("WILL DELETE", edit_res["reason"])
 
     def test_safe_swift_source_allowed(self) -> None:
-        path = "/Users/Mati/Documents/Cleanup/Sources/ClearSpaceCore/Scanner/DiskScanner.swift"
+        path = "/workspace/ClearSpace/Sources/ClearSpaceCore/Scanner/DiskScanner.swift"
         res = deletion_guard.evaluate_hook_payload(
             make_write_payload(path, "let urls = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)")
         )

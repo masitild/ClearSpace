@@ -71,6 +71,9 @@ struct SidebarView: View {
             RoundedRectangle(cornerRadius: 10)
                 .stroke(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 1)
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(viewModel.volumeInfo.name) disk usage")
+        .accessibilityValue("\(Int(viewModel.volumeInfo.usedFraction * 100)) percent used, \(ByteFormatting.string(from: viewModel.volumeInfo.usedBytes)) used, \(ByteFormatting.string(from: viewModel.volumeInfo.availableBytes)) free")
     }
 
     private var locationsSection: some View {
@@ -117,6 +120,8 @@ struct SidebarView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+                .accessibilityHint(snap != nil ? "Loads cached snapshot instantly." : "Starts a read-only scan of \(location.title).")
             }
         }
     }
@@ -290,11 +295,16 @@ struct SidebarView: View {
                     } label: {
                         HStack(spacing: 7) {
                             Circle()
-                                .fill(category.color)
+                                .fill(isSelected ? Color.white : category.color)
                                 .frame(width: 8, height: 8)
                             Text(category.displayName)
                                 .font(.caption)
                                 .foregroundStyle(isSelected ? Color.white : Color.primary)
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
                             Spacer()
                             if let stat {
                                 Text(ByteFormatting.string(from: stat.totalBytes))
@@ -310,6 +320,7 @@ struct SidebarView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
                 }
             }
 

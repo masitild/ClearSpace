@@ -55,6 +55,21 @@ struct TreemapView: View {
                                     viewModel.copyPath(rect.node)
                                 }
                             }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(tileAccessibilityLabel(rect.node))
+                            .accessibilityValue(String(format: "%.1f percent of folder", rect.percentage))
+                            .accessibilityHint(rect.node.isDirectory ? "Double-click to open folder, or click to inspect." : "Click to inspect item details.")
+                            .accessibilityAddTraits(viewModel.selectedNode?.id == rect.node.id ? [.isButton, .isSelected] : [.isButton])
+                            .accessibilityAction(named: rect.node.isDirectory ? "Open Folder" : "Select") {
+                                if rect.node.isDirectory {
+                                    viewModel.navigateInto(rect.node)
+                                } else {
+                                    viewModel.selectedNode = rect.node
+                                }
+                            }
+                            .accessibilityAction(named: "Reveal in Finder") {
+                                viewModel.revealInFinder(rect.node)
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -67,6 +82,17 @@ struct TreemapView: View {
                 legendBar
             }
         }
+    }
+
+    private func tileAccessibilityLabel(_ node: DiskNode) -> String {
+        var parts = [node.name, node.formattedSize, node.category.displayName]
+        if node.isDirectory {
+            parts.append("folder with \(node.fileCount.formatted()) files")
+        }
+        if let junk = node.junkClassification {
+            parts.append("potentially unneeded: \(junk.category.displayName)")
+        }
+        return parts.joined(separator: ", ")
     }
 
     private var emptyState: some View {

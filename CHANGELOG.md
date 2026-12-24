@@ -4,6 +4,17 @@ All notable changes to ClearSpace are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.1] - 2026-12-24
+
+### Added
+- Custom macOS squircle app icon (`AppIcon.icns`) generated with built-in AppKit + `iconutil` via `scripts/generate_icon.swift`, plus `docs/assets/app-icon.png` preview.
+- MIT `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, and macOS GitHub Actions CI (`.github/workflows/ci.yml`).
+- **Scan All (Full Mac + Duplicates)** workflow (`⌘⇧A`, toolbar button, sidebar button, and welcome screen).
+
+### Fixed
+- Scrubbed machine-specific paths from examples, docs, and tests for clean open-source distribution.
+- Fixed compiler warning (`var decoy1` → `let decoy1`) in `tests/ClearSpaceCoreTests/DuplicateDetectorTests.swift`.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

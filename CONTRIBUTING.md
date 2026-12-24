@@ -1,0 +1,37 @@
+# Contributing to ClearSpace
+
+Thank you for helping make ClearSpace safer and better for macOS users.
+
+## Core Safety Rule
+
+**ClearSpace Phase 1 is strictly read-only.** Do not introduce destructive filesystem APIs (`removeItem(`, `trashItem(`, `unlink(`, `rmdir(`, `truncate(`) into `Sources/`. The automated `SafetyAuditTests` suite and `.agents/hooks/deletion_guard.py` enforce this rule.
+
+## Development Setup
+
+- **macOS 14.0+**
+- **Apple Command Line Tools** (`xcode-select --install`) — full Xcode is not required
+- **Python 3** (standard library only, used for safety hook and MCP integration tests)
+- **Zero third-party dependencies** — please keep `Package.swift` free of external packages unless clearly justified
+
+## Common Commands
+
+```bash
+# Build ClearSpace.app (with generated AppIcon.icns) and ClearSpaceMCP
+bash scripts/build_app.sh
+
+# Run all tests (hook tests, Swift unit tests + static safety audit, MCP stdio tests)
+make test
+
+# Run individual suites
+make test-hooks
+make test-swift
+make test-mcp
+```
+
+## Pull Request Checklist
+
+- [ ] `make test` passes with zero failures and zero new warnings
+- [ ] `bash scripts/build_app.sh` builds both `ClearSpace.app` and `ClearSpaceMCP` cleanly
+- [ ] No hardcoded machine-specific paths (like `/Users/<name>`) added to tracked files
+- [ ] `docs/` and `CHANGELOG.md` updated if behavior, tools, or architecture changed
+- [ ] Any new MCP tool sets `readOnlyHint: true` and `destructiveHint: false`

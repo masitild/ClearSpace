@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check toolchain
+        run: |
+          sw_vers
+          swift --version
+          python3 --version
+
+      - name: Run safety hook unit tests
+        run: python3 -m unittest tests/test_deletion_guard.py -v
+
+      - name: Run Swift tests & static safety audit
+        run: make test-swift
+
+      - name: Build ClearSpace.app, AppIcon.icns, and ClearSpaceMCP
+        run: bash scripts/build_app.sh
+
+      - name: Verify packaged artifacts
+        run: |
+          test -f build/ClearSpace.app/Contents/MacOS/ClearSpaceApp
+          test -f build/ClearSpace.app/Contents/Resources/AppIcon.icns
+          test -f build/ClearSpace.app/Contents/Info.plist
+          test -f build/ClearSpaceMCP
+          file build/ClearSpace.app/Contents/MacOS/ClearSpaceApp build/ClearSpaceMCP build/ClearSpace.app/Contents/Resources/AppIcon.icns
+
+      - name: Run MCP stdio integration tests
+        run: python3 -m unittest tests/test_mcp_server.py -v

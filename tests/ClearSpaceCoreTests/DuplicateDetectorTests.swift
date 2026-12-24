@@ -19,7 +19,7 @@ enum DuplicateDetectorTests {
             try sharedPayload.write(to: dup2)
 
             // Same-size 32 KB files sharing identical first 4 KB + last 4 KB but differing in the middle
-            var decoy1 = Data(repeating: 0x11, count: 32_768)
+            let decoy1 = Data(repeating: 0x11, count: 32_768)
             var decoy2 = decoy1
             decoy2[16_000] = 0x99
             try decoy1.write(to: dirA.appendingPathComponent("decoy1.bin"))

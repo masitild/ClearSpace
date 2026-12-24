@@ -21,7 +21,7 @@ Copy the configuration from [mcp/mcp_config.example.json](../mcp/mcp_config.exam
 {
   "mcpServers": {
     "clearspace": {
-      "command": "/Users/Mati/Documents/Cleanup/build/ClearSpaceMCP",
+      "command": "/path/to/ClearSpace/build/ClearSpaceMCP",
       "args": []
     }
   }
@@ -60,7 +60,7 @@ All tools carry `readOnlyHint: true` and `destructiveHint: false`. Scan results 
 - *"How much free space is left on my Mac, and what are the top 10 biggest folders in my home directory?"*
 - *"Find all `.dmg`, `.pkg`, and `.zip` files larger than 100 MB under `~/Downloads`."*
 - *"Show me caches and developer build artifacts I can safely review to free up space."*
-- *"Is `/Users/Mati/Library` protected by ClearSpace's safety hooks?"*
+- *"Is `~/Library` protected by ClearSpace's safety hooks?"*
 - *"Do I have duplicate files larger than 1 MB wasting space in my Downloads or Documents?"*
 - *"What scan snapshots are already saved on disk so I don't need to rescan?"*
 

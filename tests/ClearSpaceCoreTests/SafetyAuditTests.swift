@@ -83,7 +83,7 @@ enum SafetyAuditTests {
                 "/usr/bin",
                 "/Users/testuser",
                 "/Users/testuser/Library",
-                "/Users/Mati/Documents/Cleanup/.agents/hooks/deletion_guard.py",
+                "/workspace/ClearSpace/.agents/hooks/deletion_guard.py",
             ]
 
             for path in protectedTargets {

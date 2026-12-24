@@ -123,6 +123,8 @@ struct BreakdownView: View {
                     .cornerRadius(4)
                 }
                 .frame(height: 220)
+                .accessibilityLabel("Disk space by file type donut chart")
+                .accessibilityValue(viewModel.categoryStats.prefix(5).map { "\($0.category.displayName) \(ByteFormatting.string(from: $0.totalBytes))" }.joined(separator: ", "))
 
                 VStack(spacing: 6) {
                     ForEach(viewModel.categoryStats) { stat in
@@ -206,6 +208,8 @@ struct BreakdownView: View {
                     }
                 }
                 .frame(height: 220)
+                .accessibilityLabel("Top file formats bar chart")
+                .accessibilityValue(topStats.prefix(5).map { "\($0.displayLabel) \(ByteFormatting.string(from: $0.totalBytes))" }.joined(separator: ", "))
 
                 VStack(spacing: 5) {
                     ForEach(topStats) { stat in

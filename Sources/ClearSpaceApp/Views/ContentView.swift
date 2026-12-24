@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Bindable var viewModel: DiskExplorerViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         NavigationSplitView {
@@ -55,18 +56,13 @@ struct ContentView: View {
                             .background(.green.opacity(0.14), in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help("No files can be deleted in Phase 1. Click to inspect active safety hooks.")
+                    .help("No files can be deleted in Phase 1. Click to inspect active safety hooks (⌘⇧S).")
+                    .accessibilityLabel("Read-Only Safe Mode")
+                    .accessibilityHint("Opens the active deletion safety hooks and audit log.")
                 }
 
                 ToolbarItem(placement: .principal) {
-                    Picker("View Mode", selection: $viewModel.activeViewMode) {
-                        ForEach(WorkspaceViewMode.allCases) { mode in
-                            Label(mode.title, systemImage: mode.sfSymbol)
-                                .tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 470)
+                    viewModeTabBar
                 }
 
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -75,15 +71,20 @@ struct ContentView: View {
                             viewModel.stopAllScans()
                         } label: {
                             Label("Stop", systemImage: "stop.circle.fill")
+                                .labelStyle(.titleAndIcon)
                         }
                         .help("Stop active scans")
+                        .accessibilityLabel("Stop active scans")
                     } else {
                         Button {
                             viewModel.startScanAll()
                         } label: {
                             Label("Scan All", systemImage: "internaldrive.fill")
+                                .labelStyle(.titleAndIcon)
                         }
                         .help("Scan full Macintosh HD and detect duplicate files (⌘⇧A)")
+                        .accessibilityLabel("Scan All")
+                        .accessibilityHint("Scans the full Mac disk, saves a snapshot, and runs duplicate detection.")
 
                         Button {
                             if viewModel.lastScanURL != nil {
@@ -93,16 +94,20 @@ struct ContentView: View {
                             }
                         } label: {
                             Label(viewModel.lastScanURL != nil ? "Rescan" : "Scan Folder", systemImage: viewModel.lastScanURL != nil ? "arrow.clockwise" : "folder.badge.plus")
+                                .labelStyle(.titleAndIcon)
                         }
-                        .help(viewModel.lastScanURL != nil ? "Rescan current location" : "Choose a folder to scan")
+                        .help(viewModel.lastScanURL != nil ? "Rescan current location (⌘R)" : "Choose a folder to scan (⌘O)")
+                        .accessibilityHint(viewModel.lastScanURL != nil ? "Performs a fresh read-only scan of the current folder." : "Opens a folder picker for read-only inspection.")
                     }
 
                     Button {
                         viewModel.isInspectorVisible.toggle()
                     } label: {
                         Label("Inspector", systemImage: "sidebar.right")
+                            .labelStyle(.titleAndIcon)
                     }
-                    .help("Toggle item inspector")
+                    .help("Toggle item inspector (⌘⌥I)")
+                    .accessibilityLabel(viewModel.isInspectorVisible ? "Hide Inspector" : "Show Inspector")
                 }
             }
             .searchable(text: $viewModel.criteria.searchQuery, placement: .toolbar, prompt: "Filter by file or folder name")
@@ -121,8 +126,47 @@ struct ContentView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: viewModel.copiedPathBanner)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.copiedPathBanner)
         }
+    }
+
+    private var viewModeTabBar: some View {
+        HStack(spacing: 3) {
+            ForEach(Array(WorkspaceViewMode.allCases.enumerated()), id: \.element.id) { index, mode in
+                let isSelected = viewModel.activeViewMode == mode
+                Button {
+                    viewModel.activeViewMode = mode
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: mode.sfSymbol)
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(mode.title)
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .foregroundStyle(isSelected ? Color.white : Color.primary)
+                    .background(
+                        isSelected ? Color.accentColor : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 6)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("\(mode.title) view (⌘\(index + 1))")
+                .accessibilityLabel("\(mode.title) view")
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+                .accessibilityHint("Switches the main workspace to \(mode.title).")
+            }
+        }
+        .padding(3)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 0.8)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Workspace View Mode")
     }
 
     private var subtitleText: String {

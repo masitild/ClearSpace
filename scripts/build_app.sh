@@ -8,6 +8,7 @@ APP_DIR="${BUILD_DIR}/ClearSpace.app"
 CONTENTS_DIR="${APP_DIR}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
+PREVIEW_PNG="${PROJECT_DIR}/docs/assets/app-icon.png"
 
 mkdir -p /tmp/clang-mc /tmp/swift-mc /tmp/swift-home "${SCRATCH_PATH}" "${BUILD_DIR}"
 
@@ -52,6 +53,17 @@ chmod +x "${MACOS_DIR}/ClearSpaceApp"
 cp -f "${MCP_BINARY}" "${BUILD_DIR}/ClearSpaceMCP"
 chmod +x "${BUILD_DIR}/ClearSpaceMCP"
 
+# Generate custom macOS squircle AppIcon.icns directly using built-in AppKit (zero external deps).
+if [[ "${1:-}" == "--update-preview" || ! -f "${PREVIEW_PNG}" ]]; then
+  CLANG_MODULE_CACHE_PATH=/tmp/clang-mc \
+  HOME=/tmp/swift-home \
+  swift -module-cache-path /tmp/swift-mc "${PROJECT_DIR}/scripts/generate_icon.swift" "${RESOURCES_DIR}/AppIcon.icns" "${PREVIEW_PNG}"
+else
+  CLANG_MODULE_CACHE_PATH=/tmp/clang-mc \
+  HOME=/tmp/swift-home \
+  swift -module-cache-path /tmp/swift-mc "${PROJECT_DIR}/scripts/generate_icon.swift" "${RESOURCES_DIR}/AppIcon.icns"
+fi
+
 cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -61,6 +73,8 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>ClearSpaceApp</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.clearspace.inspector</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -72,9 +86,9 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.2.0</string>
+    <string>0.3.0</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -85,5 +99,8 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
 </plist>
 EOF
 
-echo "Packaged ${APP_DIR}"
+# Prompt Finder to refresh the bundle icon cache.
+touch "${APP_DIR}"
+
+echo "Packaged ${APP_DIR} (with AppIcon.icns)"
 echo "Packaged ${BUILD_DIR}/ClearSpaceMCP"

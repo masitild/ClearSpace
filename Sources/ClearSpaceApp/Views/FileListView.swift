@@ -84,6 +84,12 @@ struct FileListView: View {
                                     viewModel.copyPath(node)
                                 }
                             }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel("\(node.name), \(node.formattedSize), \(node.category.displayName)\(node.junkClassification != nil ? ", potentially unneeded" : "")")
+                            .accessibilityAddTraits(viewModel.selectedNode?.id == node.id ? [.isSelected] : [])
+                            .accessibilityAction(named: "Reveal in Finder") {
+                                viewModel.revealInFinder(node)
+                            }
                             Divider()
                                 .padding(.leading, 36)
                         }

@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "clearspace": {
-      "command": "/Users/Mati/Documents/Cleanup/build/ClearSpaceMCP",
+      "command": "/path/to/ClearSpace/build/ClearSpaceMCP",
       "args": []
     }
   }

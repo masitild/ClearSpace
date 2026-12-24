@@ -258,12 +258,13 @@ struct DuplicatesView: View {
                             Button {
                                 viewModel.copyPath(node)
                             } label: {
-                                Image(systemName: "doc.on.doc")
+                                Label("Copy", systemImage: "doc.on.doc")
                                     .font(.caption)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            .help("Copy path")
+                            .help("Copy full path to clipboard")
+                            .accessibilityLabel("Copy path for \(node.name)")
 
                             Button {
                                 viewModel.revealInFinder(node)
@@ -273,6 +274,7 @@ struct DuplicatesView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .accessibilityLabel("Reveal \(node.name) in Finder")
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
