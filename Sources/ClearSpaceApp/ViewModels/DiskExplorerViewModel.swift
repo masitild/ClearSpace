@@ -81,6 +81,9 @@ final class DiskExplorerViewModel {
     var isAccessSheetPresented: Bool = false
     var accessItems: [FolderAccessItem] = []
     var isHotspotsScan: Bool = false
+    var isCleanupModeUnlocked: Bool = false
+    var pendingTrashBatch: PendingTrashBatch?
+    var isExecutingTrash: Bool = false
     var statusToast: String?
 
     // Duplicate detection state
@@ -589,6 +592,114 @@ final class DiskExplorerViewModel {
         pasteboard.clearContents()
         pasteboard.setString(node.url.path, forType: .string)
         showToast("Path copied to clipboard")
+    }
+
+    // MARK: - Phase 2 Opt-In Cleanup Mode (Move to Trash Only)
+
+    func unlockCleanupMode() {
+        safetyGuard.unlockMoveToTrashMode()
+        isCleanupModeUnlocked = true
+        showToast("Cleanup Mode unlocked (Move to Trash only — resets on restart)")
+    }
+
+    func lockReadOnlyMode() {
+        safetyGuard.lockReadOnlyMode()
+        isCleanupModeUnlocked = false
+        pendingTrashBatch = nil
+        showToast("Locked back to Read-Only Safe Mode")
+    }
+
+    func requestMoveToTrash(nodes: [DiskNode], title: String = "Move Selected Items to Trash") {
+        guard isCleanupModeUnlocked else {
+            showToast("Unlock Cleanup Mode in Safety Policy first")
+            isSafetySheetPresented = true
+            return
+        }
+
+        // Deduplicate by standardized path and filter out protected system/root paths.
+        var seenPaths = Set<String>()
+        var eligible: [DiskNode] = []
+        var skippedProtected = 0
+
+        for node in nodes {
+            let path = node.url.standardizedFileURL.path
+            guard seenPaths.insert(path).inserted else { continue }
+            if safetyGuard.isProtectedPath(node.url) {
+                skippedProtected += 1
+            } else {
+                eligible.append(node)
+            }
+        }
+
+        guard !eligible.isEmpty else {
+            showToast("Blocked: selected path is protected by SafetyGuard")
+            return
+        }
+
+        let totalBytes = eligible.reduce(Int64(0)) { $0 + $1.allocatedSize }
+        let formattedTotal = ByteFormatting.string(from: totalBytes)
+        let disclosure = "This action WILL DELETE from current location and WILL MOVE TO TRASH \(eligible.count) item(s) totaling \(formattedTotal)."
+
+        pendingTrashBatch = PendingTrashBatch(
+            title: title,
+            nodes: eligible,
+            totalBytes: totalBytes,
+            skippedProtectedCount: skippedProtected,
+            disclosureStatement: disclosure
+        )
+    }
+
+    func confirmAndExecutePendingTrash() {
+        guard let batch = pendingTrashBatch, !isExecutingTrash else { return }
+        isExecutingTrash = true
+
+        let request = DeletionRequest(
+            targets: batch.nodes.map(\.url),
+            totalBytes: batch.totalBytes,
+            explicitDisclosureStatement: batch.disclosureStatement,
+            userPermissionGranted: true
+        )
+        let itemSizes = batch.nodes.map(\.allocatedSize)
+        let guardRef = self.safetyGuard
+
+        Task { [weak self] in
+            let outcome: Result<TrashExecutionResult, Error> = await Task.detached(priority: .userInitiated) {
+                Result {
+                    try SafeTrashExecutor.execute(
+                        request: request,
+                        itemSizes: itemSizes,
+                        using: guardRef
+                    )
+                }
+            }.value
+
+            await MainActor.run {
+                guard let self else { return }
+                self.isExecutingTrash = false
+                self.pendingTrashBatch = nil
+                self.refreshVolumeInfo()
+
+                switch outcome {
+                case .success(let result):
+                    let count = result.succeeded.count
+                    let bytesStr = ByteFormatting.string(from: result.totalReclaimedBytes)
+                    if result.failed.isEmpty {
+                        self.showToast("Moved \(count) item(s) to Trash (\(bytesStr))")
+                    } else {
+                        self.showToast("Moved \(count) to Trash; \(result.failed.count) failed (see Safety Audit Log)")
+                    }
+                    if count > 0 {
+                        if self.isHotspotsScan {
+                            self.startHotspotsScan()
+                        } else {
+                            self.rescanCurrentRoot()
+                        }
+                    }
+                case .failure(let error):
+                    self.showToast(error.localizedDescription)
+                }
+            }
+        }
     }
 
     private func showToast(_ message: String) {

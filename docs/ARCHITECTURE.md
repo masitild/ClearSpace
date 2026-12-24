@@ -8,7 +8,7 @@ ClearSpace is structured as a modular Swift 6 package targeting macOS 14+, with 
 ClearSpace/
 ├── Sources/
 │   ├── ClearSpaceCore/        # Shared headless engine (zero UI dependencies)
-│   │   ├── Safety/            # SafetyGuard, read-only lock, protected paths, audit log
+│   │   ├── Safety/            # SafetyGuard, SafeTrashExecutor (isolated trashItem), protected paths, audit log
 │   │   ├── Models/            # DiskNode, FileCategory, JunkClassification, FilterCriteria, ScanOptions, VolumeInfo
 │   │   ├── Scanner/           # DiskScanner (APFS allocated size, symlink/volume/cloud safe) & HotspotCatalog/AccessPrecheck
 │   │   ├── Snapshots/         # ScanSnapshotStore (persistent LZFSE snapshots shared by GUI & MCP)

@@ -16,7 +16,7 @@
   <img alt="License" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" />
 </p>
 
-**Strictly read-only.** ClearSpace visualizes what uses disk space on your Mac, highlights potentially unnecessary files and exact SHA-256 duplicates, persists compressed snapshots so you don't have to rescan every time, and exposes read-only tools over the **Model Context Protocol (MCP)** so you can ask LLMs about your disk space — with multi-layer safety hooks preventing accidental deletion.
+**Starts strictly read-only — with optional Move to Trash.** ClearSpace visualizes what uses disk space on your Mac, highlights potentially unnecessary files and exact SHA-256 duplicates, persists compressed snapshots so you don't have to rescan every time, and exposes read-only tools over the **Model Context Protocol (MCP)**. Every launch starts in **Read-Only Safe Mode**; when you're ready to clean up, you can explicitly unlock session-only **Cleanup Mode (Move to Trash)** via the shield button (`⌘⇧S`), with every batch gated by `SafetyGuard` and an explicit **`WILL MOVE TO TRASH / WILL DELETE`** confirmation dialog.
 
 ## Highlights
 
@@ -36,8 +36,8 @@
 ## Defense-in-Depth Safety
 
 1. **Workspace Agent Hook** (`.agents/hooks.json` + `.agents/hooks/deletion_guard.py`) — intercepts destructive shell commands, destructive API writes into `Sources/`, and edits to the hook itself with `force_ask` and an explicit **`WILL DELETE`** warning.
-2. **In-App `SafetyGuard`** (`Sources/ClearSpaceCore/Safety/SafetyGuard.swift`) — enforces `.readOnlyLocked`, `ProtectedSystemPathHook`, `ExplicitDisclosureHook`, and an append-only audit log viewable inside the app (`⌘⇧S`) and via MCP (`get_safety_status`).
-3. **Static Source Audit** (`tests/ClearSpaceCoreTests/SafetyAuditTests.swift`) — scans every `.swift` file in `Sources/` (`ClearSpaceCore`, `ClearSpaceApp`, `ClearSpaceMCP`) and asserts **zero** destructive filesystem APIs exist.
+2. **In-App `SafetyGuard` & `SafeTrashExecutor`** (`Sources/ClearSpaceCore/Safety/`) — always launches in `.readOnlyLocked`; session-only unlock enables **Move to Trash** (recoverable in Finder, zero permanent deletion APIs) gated by `ProtectedSystemPathHook`, `ExplicitDisclosureHook`, and an append-only audit log viewable in the app (`⌘⇧S`) and via MCP (`get_safety_status`).
+3. **Static Source Audit** (`tests/ClearSpaceCoreTests/SafetyAuditTests.swift`) — scans every `.swift` file in `Sources/` (`ClearSpaceCore`, `ClearSpaceApp`, `ClearSpaceMCP`), asserts **zero** permanent deletion APIs exist, and verifies `.trashItem(` exists **only** inside `SafeTrashExecutor.swift`. `ClearSpaceMCP` remains 100% read-only.
 
 ## Quick Start
 
@@ -102,7 +102,8 @@ make test
 
 ## Roadmap
 
-- **Phase 2 (Future Opt-In)**: **Move to Trash / Delete** flow gated by `SafetyGuard`, requiring an explicit **`WILL DELETE`** confirmation modal listing exact paths, item count, and total size.
+- **Completed (Phase 2)**: Opt-in session-only **Cleanup Mode (Move to Trash)** gated by `SafetyGuard` + `SafeTrashExecutor`, with explicit **`WILL DELETE / WILL MOVE TO TRASH`** confirmation modal listing exact paths, item count, and total size.
+- **Next**: Optional GitHub Release automation & Homebrew Tap distribution.
 
 ## License
 

@@ -184,38 +184,57 @@ struct DuplicatesView: View {
     private func duplicateGroupCard(_ group: DuplicateGroup) -> some View {
         let isExpanded = expandedGroupIDs.contains(group.id) || (viewModel.duplicateReport?.groups.count ?? 0) <= 10
         return VStack(spacing: 0) {
-            Button {
-                if expandedGroupIDs.contains(group.id) {
-                    expandedGroupIDs.remove(group.id)
-                } else {
-                    expandedGroupIDs.insert(group.id)
-                }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 14)
-                    Image(systemName: "doc.on.doc.fill")
-                        .foregroundStyle(.purple)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(group.files.first?.name ?? "Duplicate Set")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Text("\(group.fileCount) copies • \(ByteFormatting.string(from: group.allocatedSize)) each • SHA-256 \(group.shortHash)…")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.tertiary)
+            HStack(spacing: 8) {
+                Button {
+                    if expandedGroupIDs.contains(group.id) {
+                        expandedGroupIDs.remove(group.id)
+                    } else {
+                        expandedGroupIDs.insert(group.id)
                     }
-                    Spacer()
-                    Text("\(ByteFormatting.string(from: group.wastedBytes)) wasted")
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.purple)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 14)
+                        Image(systemName: "doc.on.doc.fill")
+                            .foregroundStyle(.purple)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(group.files.first?.name ?? "Duplicate Set")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text("\(group.fileCount) copies • \(ByteFormatting.string(from: group.allocatedSize)) each • SHA-256 \(group.shortHash)…")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Text("\(ByteFormatting.string(from: group.wastedBytes)) wasted")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.purple)
+                    }
+                    .contentShape(Rectangle())
                 }
-                .padding(12)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+
+                if viewModel.isCleanupModeUnlocked && group.files.count > 1 {
+                    let extras = Array(group.files.dropFirst())
+                    Button {
+                        viewModel.requestMoveToTrash(
+                            nodes: extras,
+                            title: "Trash \(extras.count) Extra Copies (Keep Oldest)"
+                        )
+                    } label: {
+                        Label("Trash Extras…", systemImage: "trash")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .controlSize(.small)
+                    .help("Moves duplicate copies to Trash while keeping the oldest copy.")
+                }
             }
-            .buttonStyle(.plain)
+            .padding(12)
 
             if isExpanded {
                 Divider()
@@ -281,6 +300,21 @@ struct DuplicatesView: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                             .accessibilityLabel("Reveal \(node.name) in Finder")
+
+                            if viewModel.isCleanupModeUnlocked {
+                                let protected = viewModel.safetyGuard.isProtectedPath(node.url)
+                                Button {
+                                    viewModel.requestMoveToTrash(nodes: [node], title: "Move \(node.name) to Trash")
+                                } label: {
+                                    Label("Trash…", systemImage: "trash")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(.red)
+                                .controlSize(.small)
+                                .disabled(protected)
+                                .accessibilityLabel("Move \(node.name) to Trash")
+                            }
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)

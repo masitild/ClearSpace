@@ -199,11 +199,25 @@ struct InspectorView: View {
             }
             .buttonStyle(.bordered)
 
-            Text("Delete controls are intentionally disabled in Phase 1.")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
-                .padding(.top, 4)
+            if viewModel.isCleanupModeUnlocked {
+                let protected = viewModel.safetyGuard.isProtectedPath(node.url)
+                Button {
+                    viewModel.requestMoveToTrash(nodes: [node], title: "Move \(node.name) to Trash")
+                } label: {
+                    Label("Move to Trash…", systemImage: "trash.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .disabled(protected)
+                .help(protected ? "Protected system path cannot be moved to Trash." : "Opens explicit confirmation dialog before moving to Trash.")
+            } else {
+                Text("Read-Only Mode active. Click the green shield (⌘⇧S) to unlock Move to Trash.")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 4)
+            }
         }
     }
 }

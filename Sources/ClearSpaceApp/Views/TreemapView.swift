@@ -54,6 +54,12 @@ struct TreemapView: View {
                                 Button("Copy Path") {
                                     viewModel.copyPath(rect.node)
                                 }
+                                if viewModel.isCleanupModeUnlocked && !viewModel.safetyGuard.isProtectedPath(rect.node.url) {
+                                    Divider()
+                                    Button("Move to Trash…", role: .destructive) {
+                                        viewModel.requestMoveToTrash(nodes: [rect.node], title: "Move \(rect.node.name) to Trash")
+                                    }
+                                }
                             }
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel(tileAccessibilityLabel(rect.node))

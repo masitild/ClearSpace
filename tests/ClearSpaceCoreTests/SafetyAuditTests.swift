@@ -3,7 +3,7 @@ import ClearSpaceCore
 
 enum SafetyAuditTests {
     static func runAll(in runner: TestHarness) async {
-        await runner.test("SafetyAudit: zero destructive APIs in Sources/") {
+        await runner.test("SafetyAudit: zero permanent deletion APIs; trashItem isolated to SafeTrashExecutor") {
             let projectRoot = URL(fileURLWithPath: #filePath)
                 .deletingLastPathComponent()
                 .deletingLastPathComponent()
@@ -12,15 +12,15 @@ enum SafetyAuditTests {
 
             runner.expect(FileManager.default.fileExists(atPath: sourcesURL.path), "Sources directory must exist")
 
-            let forbiddenPatterns = [
+            let permanentlyForbidden = [
                 ".removeItem(",
-                ".trashItem(",
                 "Darwin.unlink(",
                 "unlink(",
                 "rmdir(",
                 "truncate(",
                 "rm -rf",
             ]
+            let allowedTrashRelativePath = "Sources/ClearSpaceCore/Safety/SafeTrashExecutor.swift"
 
             let enumerator = FileManager.default.enumerator(
                 at: sourcesURL,
@@ -30,29 +30,38 @@ enum SafetyAuditTests {
 
             var checkedFiles = 0
             var violations: [String] = []
+            var trashFileCount = 0
 
             while let fileURL = enumerator?.nextObject() as? URL {
                 guard fileURL.pathExtension == "swift" else { continue }
                 checkedFiles += 1
+                let relative = fileURL.path.replacingOccurrences(of: projectRoot.path + "/", with: "")
                 let raw = try String(contentsOf: fileURL, encoding: .utf8)
                 let stripped = stripSwiftComments(raw)
 
-                for pattern in forbiddenPatterns {
+                for pattern in permanentlyForbidden {
                     if stripped.contains(pattern) {
-                        let relative = fileURL.path.replacingOccurrences(of: projectRoot.path + "/", with: "")
-                        violations.append("\(relative): contains forbidden API '\(pattern)'")
+                        violations.append("\(relative): contains forbidden permanent-deletion API '\(pattern)'")
+                    }
+                }
+                if stripped.contains(".trashItem(") {
+                    if relative == allowedTrashRelativePath {
+                        trashFileCount += 1
+                    } else {
+                        violations.append("\(relative): .trashItem( is permitted ONLY in \(allowedTrashRelativePath)")
                     }
                 }
             }
 
             runner.expect(checkedFiles > 0, "Expected to audit Swift files in Sources/")
+            runner.expectEqual(trashFileCount, 1, "Expected .trashItem( strictly inside SafeTrashExecutor.swift")
             runner.expect(violations.isEmpty, "Found forbidden destructive APIs:\n\(violations.joined(separator: "\n"))")
         }
 
-        await runner.test("SafetyAudit: SafetyGuard is locked in Phase 1 read-only mode") {
+        await runner.test("SafetyAudit: SafetyGuard starts locked in Read-Only mode") {
             let guardEngine = SafetyGuard(homeDirectory: "/Users/testuser")
             runner.expectEqual(guardEngine.mode, .readOnlyLocked)
-            runner.expect(!guardEngine.isDeletionEnabled, "Deletion must be disabled")
+            runner.expect(!guardEngine.isDeletionEnabled, "Deletion must be disabled on launch")
             runner.expectEqual(guardEngine.activeHooks.count, 3)
 
             let req = DeletionRequest(
@@ -75,14 +84,19 @@ enum SafetyAuditTests {
             runner.expectEqual(guardEngine.auditLog.first?.outcome, .blockedReadOnly)
         }
 
-        await runner.test("SafetyAudit: protected system and hook paths are blocked") {
+        await runner.test("SafetyAudit: protected system and root paths remain blocked even when unlocked") {
             let guardEngine = SafetyGuard(homeDirectory: "/Users/testuser")
+            guardEngine.unlockMoveToTrashMode()
+            runner.expectEqual(guardEngine.mode, .moveToTrashUnlocked)
+            runner.expect(guardEngine.isDeletionEnabled)
+
             let protectedTargets = [
                 "/",
                 "/System/Library/Frameworks",
                 "/usr/bin",
                 "/Users/testuser",
                 "/Users/testuser/Library",
+                "/Users/testuser/Downloads",
                 "/workspace/ClearSpace/.agents/hooks/deletion_guard.py",
             ]
 
@@ -145,6 +159,66 @@ enum SafetyAuditTests {
                 userPermissionGranted: true
             )
             runner.expectEqual(hook.evaluate(valid), .allow)
+        }
+
+        await runner.test("SafetyAudit: SafeTrashExecutor enforces unlock, disclosure, and records audit entries") {
+            let guardEngine = SafetyGuard(homeDirectory: "/Users/testuser")
+            let target = URL(fileURLWithPath: "/Users/testuser/Downloads/old.dmg")
+            let req = DeletionRequest(
+                targets: [target],
+                totalBytes: 4096,
+                explicitDisclosureStatement: "This action WILL DELETE from current location and WILL MOVE TO TRASH 1 item (4 KB).",
+                userPermissionGranted: true
+            )
+
+            let mockBox = CallBox()
+            // Must throw while locked without calling trashOperation.
+            do {
+                _ = try SafeTrashExecutor.execute(request: req, itemSizes: [4096], using: guardEngine) { url in
+                    mockBox.record(url)
+                    return URL(fileURLWithPath: "/Users/testuser/.Trash/\(url.lastPathComponent)")
+                }
+                runner.fail("Expected execute to throw while Read-Only")
+            } catch SafetyGuardError.readOnlyModeActive {
+                // Expected
+            }
+            runner.expectEqual(mockBox.urls.count, 0, "Trash operation must NOT run while locked")
+
+            // Unlock -> must execute and log authorizedMoveToTrash + movedToTrash.
+            guardEngine.unlockMoveToTrashMode()
+            let result = try SafeTrashExecutor.execute(request: req, itemSizes: [4096], using: guardEngine) { url in
+                mockBox.record(url)
+                return URL(fileURLWithPath: "/Users/testuser/.Trash/\(url.lastPathComponent)")
+            }
+            runner.expectEqual(mockBox.urls, [target])
+            runner.expectEqual(result.succeeded.count, 1)
+            runner.expectEqual(result.failed.count, 0)
+            runner.expectEqual(result.totalReclaimedBytes, 4096)
+
+            let outcomes = guardEngine.auditLog.map(\.outcome)
+            runner.expect(outcomes.contains(.modeChanged))
+            runner.expect(outcomes.contains(.authorizedMoveToTrash))
+            runner.expect(outcomes.contains(.movedToTrash))
+
+            // Locking again restores protection.
+            guardEngine.lockReadOnlyMode()
+            runner.expectEqual(guardEngine.mode, .readOnlyLocked)
+            runner.expect(!guardEngine.isDeletionEnabled)
+        }
+    }
+
+    private final class CallBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [URL] = []
+        func record(_ url: URL) {
+            lock.lock()
+            stored.append(url)
+            lock.unlock()
+        }
+        var urls: [URL] {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
         }
     }
 

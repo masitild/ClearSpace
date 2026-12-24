@@ -1,6 +1,6 @@
 # ClearSpace Safety Policy & Defense-in-Depth Design
 
-ClearSpace is built around a strict **no deletion without explicit, informed permission** contract. Phase 1 and the MCP server are **100% read-only**.
+ClearSpace is built around a strict **no deletion without explicit, informed permission** contract. `ClearSpaceApp` **always starts in Read-Only Mode**, `ClearSpaceMCP` is **100% read-only**, and Phase 2 adds an opt-in session-only **Move to Trash** mode with **zero permanent deletion APIs**.
 
 ## Defense-in-Depth Layers
 
@@ -13,16 +13,17 @@ Runs automatically on `PreToolUse` for `run_command`, `write_file`, and `edit_fi
 
 ### Layer 2: In-App `SafetyGuard` (`Sources/ClearSpaceCore/Safety/SafetyGuard.swift`)
 Thread-safe hook pipeline enforced inside `ClearSpaceCore`, `ClearSpaceApp`, and `ClearSpaceMCP`:
-1. **`ProtectedSystemPathHook`**: blocks `/`, `/System`, `/usr`, `/bin`, `/sbin`, `/etc`, `/var`, `/private`, `/Library/Apple`, `/Applications` root, `/Library` root, `/Users` root, user home root `~`, `~/Library` root, `~/Documents` root, `~/Desktop` root, and any `/.agents/hooks` path.
-2. **`ExplicitDisclosureHook`**: rejects any future deletion request unless:
+1. **`ProtectedSystemPathHook`**: blocks `/`, `/System`, `/usr`, `/bin`, `/sbin`, `/etc`, `/var`, `/private`, `/Library/Apple`, `/Applications` root, `/Library` root, `/Users` root, user home root `~`, `~/Library` root, `~/Documents` root, `~/Desktop` root, `~/Downloads` root, and any `/.agents/hooks` path — **even when Cleanup Mode is unlocked**.
+2. **`ExplicitDisclosureHook`**: rejects any Move to Trash request unless:
    - `userPermissionGranted == true`
    - `explicitDisclosureStatement` explicitly contains `"WILL DELETE"` (case-insensitive)
    - `explicitDisclosureStatement` states the exact item count
-3. **`ReadOnlyPhaseHook`**: locks Phase 1 to `.readOnlyLocked` (`isDeletionEnabled == false`).
-4. **Append-Only Audit Log**: records every blocked attempt (`timestamp`, `action`, `targetSummary`, `outcome`, `reason`), inspectable in the GUI (**Read-Only Safe Mode** button / `⌘⇧S`) and via MCP (`get_safety_status` or `clearspace://safety/policy`).
+3. **`ReadOnlyPhaseHook`**: locks every launch to `.readOnlyLocked` (`isDeletionEnabled == false`). Users must explicitly click **Unlock Cleanup Mode** (`⌘⇧S`) to enable Move to Trash for the current session only (resets to Read-Only on restart).
+4. **Isolated `SafeTrashExecutor`**: `Sources/ClearSpaceCore/Safety/SafeTrashExecutor.swift` is the **only** file allowed to call `FileManager.trashItem`, strictly after `SafetyGuard.authorizeMoveToTrash(_:)` passes.
+5. **Append-Only Audit Log**: records mode changes, blocked attempts, authorizations, and Trash results (`timestamp`, `action`, `targetSummary`, `outcome`, `reason`), inspectable in the GUI (`⌘⇧S`) and via MCP (`get_safety_status` or `clearspace://safety/policy`).
 
 ### Layer 3: Automated Static Source Audit & MCP Read-Only Contract
-- `SafetyAuditTests` recursively parses every `.swift` file in `Sources/` (all targets: `ClearSpaceCore`, `ClearSpaceApp`, `ClearSpaceMCP`), strips comments, and asserts **zero** occurrences of `.removeItem(`, `.trashItem(`, `Darwin.unlink(`, `unlink(`, `rmdir(`, `truncate(`, or `rm -rf`.
+- `SafetyAuditTests` recursively parses every `.swift` file in `Sources/` (all targets: `ClearSpaceCore`, `ClearSpaceApp`, `ClearSpaceMCP`), strips comments, asserts **zero** occurrences of `.removeItem(`, `Darwin.unlink(`, `unlink(`, `rmdir(`, `truncate(`, or `rm -rf`, and asserts `.trashItem(` appears **only** inside `Sources/ClearSpaceCore/Safety/SafeTrashExecutor.swift`.
 - Every tool exposed by `ClearSpaceMCP` declares:
   ```json
   "annotations": {

@@ -4,6 +4,17 @@ All notable changes to ClearSpace are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.0] - 2026-12-24
+
+### Added
+- **Phase 2 Opt-In Cleanup Mode (Move to Trash Only)**:
+  - `SafetyGuard` now starts in `.readOnlyLocked` on every launch and supports session-only `unlockMoveToTrashMode()` / `lockReadOnlyMode()` from the Safety Policy sheet (`⌘⇧S`), logging mode changes and Trash actions in the audit log.
+  - Added `SafeTrashExecutor` (`Sources/ClearSpaceCore/Safety/SafeTrashExecutor.swift`), the **only** file in `Sources/` permitted to call `FileManager.trashItem`, strictly gated by `SafetyGuard.authorizeMoveToTrash(_:)`. Zero permanent deletion APIs exist anywhere in `Sources/`.
+  - Added `TrashConfirmationSheet` modal explicitly displaying **`WILL MOVE TO TRASH` / `WILL DELETE from current location`**, exact file paths, item count, total byte size, and required confirmation checkbox.
+  - Added Move to Trash actions (hidden when locked!) in `InspectorView`, `JunkExplorerView` (per item & `Trash Group…`), `DuplicatesView` (per copy & `Trash Extras…` keeping oldest), `FileListView`, and `TreemapView` context menus.
+  - Protected `~/Downloads` root alongside `~`, `~/Library`, `~/Documents`, `~/Desktop`, OS roots, and `.agents/hooks`.
+  - Updated `SafetyAuditTests` to enforce zero permanent deletion APIs across all of `Sources/` and isolate `.trashItem(` strictly to `SafeTrashExecutor.swift`.
+
 ## [0.3.3] - 2026-12-24
 
 ### Added

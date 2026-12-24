@@ -33,24 +33,36 @@ struct JunkExplorerView: View {
     }
 
     private var safetyNoticeBanner: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "lock.shield.fill")
+        let unlocked = viewModel.isCleanupModeUnlocked
+        return HStack(spacing: 12) {
+            Image(systemName: unlocked ? "exclamationmark.shield.fill" : "lock.shield.fill")
                 .font(.title2)
-                .foregroundStyle(.green)
+                .foregroundStyle(unlocked ? .orange : .green)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Read-Only Inspection — Nothing Is Deleted")
+                Text(unlocked ? "Cleanup Mode Unlocked — Move to Trash Only" : "Read-Only Inspection — Nothing Is Deleted")
                     .font(.headline)
-                Text("Detected \(ByteFormatting.string(from: viewModel.junkSummary.totalReclaimableBytes)) across \(viewModel.junkSummary.totalItemCount.formatted()) potentially unnecessary items. Deletion controls will be added in a future phase behind explicit \"WILL DELETE\" confirmation hooks.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(
+                    unlocked
+                        ? "Found \(ByteFormatting.string(from: viewModel.junkSummary.totalReclaimableBytes)) across \(viewModel.junkSummary.totalItemCount.formatted()) potentially unnecessary items. Every Trash action still requires explicit \"WILL DELETE / WILL MOVE TO TRASH\" confirmation."
+                        : "Detected \(ByteFormatting.string(from: viewModel.junkSummary.totalReclaimableBytes)) across \(viewModel.junkSummary.totalItemCount.formatted()) potentially unnecessary items. Click the green shield (⌘⇧S) to unlock Move to Trash."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
             Spacer()
+            if unlocked {
+                Button("Lock Read-Only") {
+                    viewModel.lockReadOnlyMode()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
         }
         .padding(14)
-        .background(Color.green.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+        .background((unlocked ? Color.orange : Color.green).opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.green.opacity(0.3), lineWidth: 1)
+                .stroke((unlocked ? Color.orange : Color.green).opacity(0.3), lineWidth: 1)
         )
     }
 
@@ -86,35 +98,52 @@ struct JunkExplorerView: View {
     private func groupCard(_ group: JunkGroupStat) -> some View {
         let isExpanded = expandedGroups.contains(group.category)
         return VStack(spacing: 0) {
-            Button {
-                if isExpanded {
-                    expandedGroups.remove(group.category)
-                } else {
-                    expandedGroups.insert(group.category)
+            HStack(spacing: 8) {
+                Button {
+                    if isExpanded {
+                        expandedGroups.remove(group.category)
+                    } else {
+                        expandedGroups.insert(group.category)
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 14)
+                        Image(systemName: group.category.sfSymbol)
+                            .foregroundStyle(group.category.color)
+                        Text(group.category.displayName)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Text("(\(group.itemCount.formatted()) items)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(ByteFormatting.string(from: group.totalBytes))
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
+                    }
+                    .contentShape(Rectangle())
                 }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 14)
-                    Image(systemName: group.category.sfSymbol)
-                        .foregroundStyle(group.category.color)
-                    Text(group.category.displayName)
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                    Text("(\(group.itemCount.formatted()) items)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(ByteFormatting.string(from: group.totalBytes))
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.primary)
+                .buttonStyle(.plain)
+
+                if viewModel.isCleanupModeUnlocked && !group.items.isEmpty {
+                    Button {
+                        viewModel.requestMoveToTrash(
+                            nodes: group.items,
+                            title: "Move \(group.category.displayName) to Trash"
+                        )
+                    } label: {
+                        Label("Trash Group…", systemImage: "trash")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .controlSize(.small)
                 }
-                .padding(12)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .padding(12)
 
             if isExpanded {
                 Divider()
@@ -175,6 +204,21 @@ struct JunkExplorerView: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                             .accessibilityLabel("Reveal \(node.name) in Finder")
+
+                            if viewModel.isCleanupModeUnlocked {
+                                let protected = viewModel.safetyGuard.isProtectedPath(node.url)
+                                Button {
+                                    viewModel.requestMoveToTrash(nodes: [node], title: "Move \(node.name) to Trash")
+                                } label: {
+                                    Label("Trash…", systemImage: "trash")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(.red)
+                                .controlSize(.small)
+                                .disabled(protected)
+                                .accessibilityLabel("Move \(node.name) to Trash")
+                            }
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)

@@ -83,6 +83,12 @@ struct FileListView: View {
                                 Button("Copy Path") {
                                     viewModel.copyPath(node)
                                 }
+                                if viewModel.isCleanupModeUnlocked && !viewModel.safetyGuard.isProtectedPath(node.url) {
+                                    Divider()
+                                    Button("Move to Trash…", role: .destructive) {
+                                        viewModel.requestMoveToTrash(nodes: [node], title: "Move \(node.name) to Trash")
+                                    }
+                                }
                             }
                             .accessibilityElement(children: .combine)
                             .accessibilityLabel("\(node.name), \(node.formattedSize), \(node.category.displayName)\(node.junkClassification != nil ? ", potentially unneeded" : "")")

@@ -48,17 +48,25 @@ struct ContentView: View {
                     Button {
                         viewModel.isSafetySheetPresented = true
                     } label: {
-                        Label("Read-Only Safe Mode", systemImage: "lock.shield.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.green)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(.green.opacity(0.14), in: Capsule())
+                        let unlocked = viewModel.isCleanupModeUnlocked
+                        Label(
+                            unlocked ? "Cleanup Mode (Trash)" : "Read-Only Safe Mode",
+                            systemImage: unlocked ? "exclamationmark.shield.fill" : "lock.shield.fill"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(unlocked ? .orange : .green)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background((unlocked ? Color.orange : Color.green).opacity(0.14), in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help("No files can be deleted in Phase 1. Click to inspect active safety hooks (⌘⇧S).")
-                    .accessibilityLabel("Read-Only Safe Mode")
-                    .accessibilityHint("Opens the active deletion safety hooks and audit log.")
+                    .help(
+                        viewModel.isCleanupModeUnlocked
+                            ? "Cleanup Mode is unlocked (Move to Trash only). Click to lock back to Read-Only or view audit log (⌘⇧S)."
+                            : "Read-Only Safe Mode active. Click to unlock Cleanup Mode or inspect safety hooks (⌘⇧S)."
+                    )
+                    .accessibilityLabel(viewModel.isCleanupModeUnlocked ? "Cleanup Mode, Move to Trash unlocked" : "Read-Only Safe Mode")
+                    .accessibilityHint("Opens safety policy, session mode toggle, and audit log.")
                 }
 
                 ToolbarItem(placement: .principal) {
@@ -135,6 +143,9 @@ struct ContentView: View {
             }
             .sheet(isPresented: $viewModel.isAccessSheetPresented) {
                 AccessPrecheckSheet(viewModel: viewModel)
+            }
+            .sheet(item: $viewModel.pendingTrashBatch) { batch in
+                TrashConfirmationSheet(viewModel: viewModel, batch: batch)
             }
             .overlay(alignment: .bottom) {
                 if let toast = viewModel.statusToast {
