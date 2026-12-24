@@ -54,6 +54,7 @@ struct ClearSpaceTestRunner {
         await DiskScannerTests.runAll(in: runner)
         await NodeFilterEngineTests.runAll(in: runner)
         await TreemapLayoutTests.runAll(in: runner)
+        await ScanSnapshotStoreTests.runAll(in: runner)
         print("------------------------------------")
         print("Summary: \(runner.passed) passed, \(runner.failed) failed")
         Foundation.exit(runner.failed > 0 ? 1 : 0)

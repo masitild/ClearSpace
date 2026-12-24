@@ -9,6 +9,9 @@ struct SidebarView: View {
             VStack(alignment: .leading, spacing: 18) {
                 diskSummaryCard
                 locationsSection
+                if !viewModel.savedSnapshots.isEmpty {
+                    snapshotsSection
+                }
                 Divider()
                 filtersSection
             }
@@ -75,8 +78,9 @@ struct SidebarView: View {
 
             ForEach(viewModel.quickLocations) { location in
                 let isSelected = viewModel.lastScanURL?.path == location.url.standardizedFileURL.path
+                let snap = viewModel.snapshotMetadata(for: location.url)
                 Button {
-                    viewModel.startScan(url: location.url)
+                    viewModel.openLocation(url: location.url)
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: location.sfSymbol)
@@ -87,6 +91,12 @@ struct SidebarView: View {
                             .font(.subheadline)
                             .foregroundStyle(isSelected ? Color.white : Color.primary)
                         Spacer()
+                        if snap != nil {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.caption2)
+                                .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
+                                .help("Cached snapshot available — loads instantly")
+                        }
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
@@ -96,6 +106,46 @@ struct SidebarView: View {
                     )
                 }
                 .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var snapshotsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("SAVED SNAPSHOTS")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            ForEach(viewModel.savedSnapshots.prefix(5)) { snap in
+                let isCurrent = viewModel.lastScanURL?.path == snap.rootPath
+                Button {
+                    viewModel.openLocation(url: URL(fileURLWithPath: snap.rootPath))
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "clock.fill")
+                            .font(.caption2)
+                            .foregroundStyle(isCurrent ? Color.accentColor : .secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(snap.rootName)
+                                .font(.caption.weight(isCurrent ? .semibold : .regular))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text("\(ByteFormatting.string(from: snap.totalAllocatedBytes)) · \(snap.capturedAt, style: .relative)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        isCurrent ? Color.accentColor.opacity(0.1) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 6)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help(snap.rootPath)
             }
         }
     }

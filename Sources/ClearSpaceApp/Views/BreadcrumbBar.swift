@@ -50,6 +50,33 @@ struct BreadcrumbBar: View {
 
             Spacer()
 
+            if let snapshotDate = viewModel.activeSnapshotDate {
+                HStack(spacing: 5) {
+                    Image(systemName: viewModel.isRestoredFromSnapshot ? "clock.arrow.circlepath" : "checkmark.circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(viewModel.isRestoredFromSnapshot ? .blue : .green)
+                    Text(snapshotDate, style: .relative)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Button {
+                        viewModel.rescanCurrentRoot()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(viewModel.isScanning)
+                    .help("Rescan this location from disk (⌘R)")
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 0.7)
+                )
+            }
+
             if viewModel.skippedPermissionCount > 0 {
                 Text("\(viewModel.skippedPermissionCount) restricted")
                     .font(.caption2)

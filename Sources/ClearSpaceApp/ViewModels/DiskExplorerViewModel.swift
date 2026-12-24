@@ -44,13 +44,18 @@ final class DiskExplorerViewModel {
     // System & safety state
     var volumeInfo: VolumeInfo = VolumeInfo.current()
     let safetyGuard = SafetyGuard()
+    private let snapshotStore = ScanSnapshotStore()
 
-    // Scan state
+    // Scan & snapshot state
     var rootNode: DiskNode?
     var currentFolder: DiskNode?
     var navigationStack: [DiskNode] = []
     var selectedNode: DiskNode?
     var lastScanURL: URL?
+
+    var savedSnapshots: [SnapshotMetadata] = []
+    var activeSnapshotDate: Date?
+    var isRestoredFromSnapshot: Bool = false
 
     var isScanning: Bool = false
     var scanProgress: ScanProgress = ScanProgress()
@@ -143,6 +148,17 @@ final class DiskExplorerViewModel {
                 url: URL(fileURLWithPath: "/")
             ),
         ]
+
+        // Instantly restore the most recent saved snapshot so the user doesn't wait for a rescan.
+        self.savedSnapshots = snapshotStore.listMetadata()
+        if let recent = try? snapshotStore.loadMostRecent() {
+            applyScanResult(
+                recent.scanResult,
+                capturedAt: recent.metadata.capturedAt,
+                fromSnapshot: true
+            )
+            self.lastScanURL = URL(fileURLWithPath: recent.metadata.rootPath)
+        }
     }
 
     var canNavigateUp: Bool {
@@ -161,6 +177,28 @@ final class DiskExplorerViewModel {
         volumeInfo = VolumeInfo.current(for: lastScanURL ?? URL(fileURLWithPath: "/"))
     }
 
+    func snapshotMetadata(for url: URL) -> SnapshotMetadata? {
+        let normalized = url.standardizedFileURL.path
+        return savedSnapshots.first(where: { $0.rootPath == normalized })
+    }
+
+    /// Opens a location immediately from a saved snapshot if available; otherwise starts a fresh scan.
+    func openLocation(url: URL) {
+        let standardized = url.standardizedFileURL
+        if let stored = try? snapshotStore.loadLatest(for: standardized) {
+            cancelScan()
+            scanError = nil
+            lastScanURL = standardized
+            applyScanResult(
+                stored.scanResult,
+                capturedAt: stored.metadata.capturedAt,
+                fromSnapshot: true
+            )
+            return
+        }
+        startScan(url: standardized)
+    }
+
     func startScan(url: URL) {
         cancelScan()
         let standardized = url.standardizedFileURL
@@ -173,6 +211,7 @@ final class DiskExplorerViewModel {
         refreshVolumeInfo()
 
         let scannerRef = self.scanner
+        let storeRef = self.snapshotStore
         let reportProgress: @Sendable (ScanProgress) -> Void = { [weak self] progress in
             Task { @MainActor [weak self] in
                 guard let self, self.isScanning else { return }
@@ -186,9 +225,19 @@ final class DiskExplorerViewModel {
                 }.value
 
                 guard !Task.isCancelled else { return }
+                let capturedAt = Date()
                 await MainActor.run {
                     guard let self else { return }
-                    self.applyScanResult(result)
+                    self.applyScanResult(result, capturedAt: capturedAt, fromSnapshot: false)
+                }
+
+                // Persist snapshot off the main thread; ignore errors gracefully (e.g. read-only sandbox).
+                Task.detached(priority: .utility) { [weak self] in
+                    _ = try? storeRef.save(scanResult: result, capturedAt: capturedAt)
+                    let updatedList = storeRef.listMetadata()
+                    await MainActor.run {
+                        self?.savedSnapshots = updatedList
+                    }
                 }
             } catch is CancellationError {
                 await MainActor.run {
@@ -228,7 +277,7 @@ final class DiskExplorerViewModel {
         }
     }
 
-    private func applyScanResult(_ result: ScanResult) {
+    private func applyScanResult(_ result: ScanResult, capturedAt: Date, fromSnapshot: Bool) {
         self.rootNode = result.rootNode
         self.currentFolder = result.rootNode
         self.navigationStack = [result.rootNode]
@@ -236,6 +285,8 @@ final class DiskExplorerViewModel {
         self.inaccessiblePaths = result.inaccessiblePaths
         self.skippedPermissionCount = result.skippedPermissionCount
         self.lastScanDuration = result.durationSeconds
+        self.activeSnapshotDate = capturedAt
+        self.isRestoredFromSnapshot = fromSnapshot
         self.isScanning = false
         self.refreshVolumeInfo()
         self.recomputeFolderBreakdowns()

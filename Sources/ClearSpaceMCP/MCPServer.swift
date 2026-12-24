@@ -7,11 +7,21 @@ import Foundation
 actor MCPServer {
     private let scanner = DiskScanner()
     private let safetyGuard = SafetyGuard()
-    private var scanCache: [String: ScanResult] = [:]
+    private let snapshotStore: ScanSnapshotStore
+    private var scanCache: [String: (result: ScanResult, capturedAt: Date)] = [:]
 
     private let serverName = "clearspace-mcp"
     private let serverVersion = "0.2.0"
     private let defaultProtocolVersion = "2024-11-05"
+
+    init() {
+        if let customDir = ProcessInfo.processInfo.environment["CLEARSPACE_SNAPSHOT_DIR"], !customDir.isEmpty {
+            let expanded = (customDir as NSString).expandingTildeInPath
+            self.snapshotStore = ScanSnapshotStore(directoryURL: URL(fileURLWithPath: expanded))
+        } else {
+            self.snapshotStore = ScanSnapshotStore()
+        }
+    }
 
     func handleRequest(_ request: JSONRPCRequest) async -> JSONRPCResponse? {
         // Notifications have no `id` and must NOT produce a response.
@@ -226,6 +236,15 @@ actor MCPServer {
                 ]),
                 "annotations": readOnlyAnnotations(),
             ]),
+            .object([
+                "name": .string("list_snapshots"),
+                "description": .string("List persistent scan snapshots stored on disk (shared with ClearSpaceApp) so you can see previously scanned locations without rescanning."),
+                "inputSchema": .object([
+                    "type": .string("object"),
+                    "properties": .object([:]),
+                ]),
+                "annotations": readOnlyAnnotations(),
+            ]),
         ]
 
         return .object(["tools": .array(tools)])
@@ -252,31 +271,36 @@ actor MCPServer {
                 let rawPath = args["path"]?.stringValue ?? "~"
                 let force = args["force_rescan"]?.boolValue ?? false
                 let limit = min(100, max(1, args["top_items_limit"]?.intValue ?? 15))
-                let scan = try await getOrScan(path: rawPath, forceRescan: force)
-                result = MCPResponseBuilder.toolJSONResult(scanSummaryJSON(scan, topItemsLimit: limit))
+                let loaded = try await getOrScan(path: rawPath, forceRescan: force)
+                result = MCPResponseBuilder.toolJSONResult(
+                    scanSummaryJSON(loaded.result, topItemsLimit: limit, fromSnapshot: loaded.fromSnapshot, capturedAt: loaded.capturedAt)
+                )
 
             case "list_largest_items":
                 let rawPath = args["path"]?.stringValue ?? "~"
                 let force = args["force_rescan"]?.boolValue ?? false
-                let scan = try await getOrScan(path: rawPath, forceRescan: force)
-                result = MCPResponseBuilder.toolJSONResult(listLargestItemsJSON(scan: scan, args: args))
+                let loaded = try await getOrScan(path: rawPath, forceRescan: force)
+                result = MCPResponseBuilder.toolJSONResult(listLargestItemsJSON(scan: loaded.result, args: args))
 
             case "find_not_needed_files":
                 let rawPath = args["path"]?.stringValue ?? "~"
                 let force = args["force_rescan"]?.boolValue ?? false
                 let perGroup = min(100, max(1, args["items_per_group"]?.intValue ?? 15))
                 let filterCat = args["junk_category"]?.stringValue.flatMap { JunkCategory(rawValue: $0) }
-                let scan = try await getOrScan(path: rawPath, forceRescan: force)
+                let loaded = try await getOrScan(path: rawPath, forceRescan: force)
                 result = MCPResponseBuilder.toolJSONResult(
-                    notNeededJSON(scan: scan, filterCategory: filterCat, itemsPerGroup: perGroup)
+                    notNeededJSON(scan: loaded.result, filterCategory: filterCat, itemsPerGroup: perGroup)
                 )
 
             case "get_space_breakdown":
                 let rawPath = args["path"]?.stringValue ?? "~"
                 let force = args["force_rescan"]?.boolValue ?? false
                 let extLimit = min(100, max(1, args["extensions_limit"]?.intValue ?? 20))
-                let scan = try await getOrScan(path: rawPath, forceRescan: force)
-                result = MCPResponseBuilder.toolJSONResult(breakdownJSON(scan: scan, extensionsLimit: extLimit))
+                let loaded = try await getOrScan(path: rawPath, forceRescan: force)
+                result = MCPResponseBuilder.toolJSONResult(breakdownJSON(scan: loaded.result, extensionsLimit: extLimit))
+
+            case "list_snapshots":
+                result = MCPResponseBuilder.toolJSONResult(snapshotsListJSON())
 
             default:
                 result = MCPResponseBuilder.toolErrorResult("Unknown tool: \(name)")
@@ -294,15 +318,42 @@ actor MCPServer {
         return URL(fileURLWithPath: expanded).standardizedFileURL
     }
 
-    private func getOrScan(path: String, forceRescan: Bool) async throws -> ScanResult {
+    private func getOrScan(path: String, forceRescan: Bool) async throws -> (result: ScanResult, fromSnapshot: Bool, capturedAt: Date) {
         let url = resolveURL(path)
         let key = url.path
         if !forceRescan, let cached = scanCache[key] {
-            return cached
+            return (cached.result, true, cached.capturedAt)
+        }
+        if !forceRescan, let stored = try? snapshotStore.loadLatest(for: url) {
+            scanCache[key] = (stored.scanResult, stored.metadata.capturedAt)
+            return (stored.scanResult, true, stored.metadata.capturedAt)
         }
         let result = try await scanner.scan(rootURL: url)
-        scanCache[key] = result
-        return result
+        let capturedAt = Date()
+        scanCache[key] = (result, capturedAt)
+        _ = try? snapshotStore.save(scanResult: result, capturedAt: capturedAt)
+        return (result, false, capturedAt)
+    }
+
+    private func snapshotsListJSON() -> JSONValue {
+        let formatter = ISO8601DateFormatter()
+        let items = snapshotStore.listMetadata().map { meta -> JSONValue in
+            .object([
+                "root_path": .string(meta.rootPath),
+                "root_name": .string(meta.rootName),
+                "captured_at": .string(formatter.string(from: meta.capturedAt)),
+                "total_allocated_bytes": .int(meta.totalAllocatedBytes),
+                "total_formatted": .string(ByteFormatting.string(from: meta.totalAllocatedBytes)),
+                "total_files_scanned": .int(Int64(meta.totalFilesScanned)),
+                "reclaimable_bytes": .int(meta.reclaimableBytes),
+                "reclaimable_formatted": .string(ByteFormatting.string(from: meta.reclaimableBytes)),
+            ])
+        }
+        return .object([
+            "snapshot_directory": .string(snapshotStore.directoryURL.path),
+            "count": .int(Int64(items.count)),
+            "snapshots": .array(items),
+        ])
     }
 
     private func volumeStatusJSON(path: String) -> JSONValue {
@@ -379,14 +430,17 @@ actor MCPServer {
         return .object(obj)
     }
 
-    private func scanSummaryJSON(_ scan: ScanResult, topItemsLimit: Int) -> JSONValue {
+    private func scanSummaryJSON(_ scan: ScanResult, topItemsLimit: Int, fromSnapshot: Bool, capturedAt: Date) -> JSONValue {
         let root = scan.rootNode
         let categories = NodeFilterEngine.categoryBreakdown(for: root)
         let junk = NodeFilterEngine.junkBreakdown(for: root, maxItemsPerGroup: 1)
         let topItems = Array(root.children.prefix(topItemsLimit)).map(nodeJSON)
+        let formatter = ISO8601DateFormatter()
 
         return .object([
             "read_only": .bool(true),
+            "from_snapshot": .bool(fromSnapshot),
+            "snapshot_captured_at": .string(formatter.string(from: capturedAt)),
             "root_path": .string(root.url.path),
             "total_allocated_bytes": .int(root.allocatedSize),
             "total_formatted": .string(root.formattedSize),

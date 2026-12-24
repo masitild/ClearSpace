@@ -1,7 +1,6 @@
 import json
 import os
 import subprocess
-import tempfile
 import unittest
 import uuid
 
@@ -13,7 +12,9 @@ MCP_BINARY = os.environ.get(
 
 
 class MCPClient:
-    def __init__(self, binary_path: str) -> None:
+    def __init__(self, binary_path: str, snapshot_dir: str) -> None:
+        env = os.environ.copy()
+        env["CLEARSPACE_SNAPSHOT_DIR"] = snapshot_dir
         self.proc = subprocess.Popen(
             [binary_path],
             stdin=subprocess.PIPE,
@@ -21,6 +22,7 @@ class MCPClient:
             stderr=subprocess.PIPE,
             text=True,
             bufsize=1,
+            env=env,
         )
         self._next_id = 1
 
@@ -61,14 +63,21 @@ class MCPClient:
     def close(self) -> None:
         if self.proc.stdin:
             self.proc.stdin.close()
+        if self.proc.stdout:
+            self.proc.stdout.close()
+        if self.proc.stderr:
+            self.proc.stderr.close()
         self.proc.wait(timeout=5)
 
 
 @unittest.skipUnless(os.path.isfile(MCP_BINARY) and os.access(MCP_BINARY, os.X_OK), "ClearSpaceMCP binary not built yet")
 class TestClearSpaceMCPServer(unittest.TestCase):
     def setUp(self) -> None:
-        self.client = MCPClient(MCP_BINARY)
-        self.fixture_dir = os.path.join("/tmp", f"clearspace-mcp-test-{uuid.uuid4().hex}")
+        run_id = uuid.uuid4().hex
+        self.snapshot_dir = os.path.join("/tmp", f"clearspace-mcp-snaps-{run_id}")
+        self.fixture_dir = os.path.join("/tmp", f"clearspace-mcp-test-{run_id}")
+        self.client = MCPClient(MCP_BINARY, self.snapshot_dir)
+
         os.makedirs(os.path.join(self.fixture_dir, "Downloads"), exist_ok=True)
         os.makedirs(os.path.join(self.fixture_dir, "Videos"), exist_ok=True)
 
@@ -116,6 +125,7 @@ class TestClearSpaceMCPServer(unittest.TestCase):
             "list_largest_items",
             "find_not_needed_files",
             "get_space_breakdown",
+            "list_snapshots",
         ):
             self.assertIn(expected, names)
         for tool in tools:
@@ -126,6 +136,7 @@ class TestClearSpaceMCPServer(unittest.TestCase):
     def test_scan_filter_junk_breakdown_and_safety(self) -> None:
         scan = self.client.call_tool("scan_directory", {"path": self.fixture_dir})
         self.assertTrue(scan["read_only"])
+        self.assertFalse(scan["from_snapshot"])
         self.assertEqual(scan["total_files_scanned"], 4)
         self.assertGreater(scan["reclaimable_bytes"], 0)
 
@@ -137,7 +148,7 @@ class TestClearSpaceMCPServer(unittest.TestCase):
         self.assertEqual(videos["items"][0]["name"], "clip.mp4")
 
         junk = self.client.call_tool("find_not_needed_files", {"path": self.fixture_dir})
-        self.assertEqual(junk["total_item_count"], 3)  # Installer.dmg, debug.log, .DS_Store
+        self.assertEqual(junk["total_item_count"], 3)
 
         breakdown = self.client.call_tool("get_space_breakdown", {"path": self.fixture_dir})
         cat_names = {c["category"] for c in breakdown["categories"]}
@@ -148,6 +159,21 @@ class TestClearSpaceMCPServer(unittest.TestCase):
         self.assertTrue(protected["is_protected_path"])
         not_protected = self.client.call_tool("get_safety_status", {"check_path": self.fixture_dir})
         self.assertFalse(not_protected["is_protected_path"])
+
+    def test_snapshot_persists_across_mcp_restarts(self) -> None:
+        first_scan = self.client.call_tool("scan_directory", {"path": self.fixture_dir})
+        self.assertFalse(first_scan["from_snapshot"])
+        self.client.close()
+
+        # Brand-new MCP process pointing at the same snapshot directory must reload from disk.
+        self.client = MCPClient(MCP_BINARY, self.snapshot_dir)
+        snaps = self.client.call_tool("list_snapshots")
+        self.assertEqual(snaps["count"], 1)
+        self.assertEqual(snaps["snapshots"][0]["total_files_scanned"], 4)
+
+        reloaded = self.client.call_tool("scan_directory", {"path": self.fixture_dir})
+        self.assertTrue(reloaded["from_snapshot"])
+        self.assertEqual(reloaded["total_files_scanned"], 4)
 
 
 if __name__ == "__main__":
