@@ -78,6 +78,38 @@ struct BreadcrumbBar: View {
                 )
             }
 
+            if let depth = viewModel.activeScanMaxDepth, let rootURL = viewModel.rootNode?.url {
+                HStack(spacing: 5) {
+                    Label("Quick (\(depth) levels)", systemImage: "bolt.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.blue)
+                    Button("Full Scan") {
+                        viewModel.startScan(url: rootURL, maxDepth: nil, runDuplicatesAfter: false)
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.borderless)
+                    .disabled(viewModel.isScanning)
+                    .accessibilityLabel("Run full deep scan on this folder")
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.blue.opacity(0.11), in: Capsule())
+            }
+
+            if viewModel.excludedCloudDriveCount > 0 {
+                Label("\(viewModel.excludedCloudDriveCount) cloud excluded", systemImage: "icloud.slash")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+                    .help(
+                        "Excluded cloud drives/placeholders:\n" +
+                        viewModel.excludedCloudDrivePaths.prefix(10).map(\.path).joined(separator: "\n")
+                    )
+                    .accessibilityLabel("\(viewModel.excludedCloudDriveCount) cloud drives or placeholders excluded from scan")
+            }
+
             if viewModel.skippedPermissionCount > 0 {
                 Text("\(viewModel.skippedPermissionCount) restricted")
                     .font(.caption2)

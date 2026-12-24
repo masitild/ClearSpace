@@ -77,6 +77,16 @@ struct ContentView: View {
                         .accessibilityLabel("Stop active scans")
                     } else {
                         Button {
+                            viewModel.startQuickScanAll()
+                        } label: {
+                            Label("Quick Scan", systemImage: "bolt.fill")
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .help("Fast upper-level scan of Macintosh HD (⌘⇧Q)")
+                        .accessibilityLabel("Quick Scan")
+                        .accessibilityHint("Scans upper folder levels quickly while summing deeper folder sizes.")
+
+                        Button {
                             viewModel.startScanAll()
                         } label: {
                             Label("Scan All", systemImage: "internaldrive.fill")
@@ -327,30 +337,46 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: 720)
 
-                HStack(spacing: 12) {
-                    Button {
-                        viewModel.startScanAll()
-                    } label: {
-                        Label("Scan All (Full Mac + Duplicates)", systemImage: "internaldrive.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                VStack(spacing: 12) {
+                    HStack(spacing: 12) {
+                        Button {
+                            viewModel.startQuickScanAll()
+                        } label: {
+                            Label("Quick Scan Mac (Fast)", systemImage: "bolt.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
 
-                    Button {
-                        viewModel.chooseCustomFolder()
-                    } label: {
-                        Label("Choose Any Folder…", systemImage: "folder.badge.plus")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
+                        Button {
+                            viewModel.startScanAll()
+                        } label: {
+                            Label("Scan All (Full + Duplicates)", systemImage: "internaldrive.fill")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
 
-                    Button {
-                        viewModel.isSafetySheetPresented = true
-                    } label: {
-                        Label("View Safety Hooks", systemImage: "lock.shield")
+                        Button {
+                            viewModel.chooseCustomFolder()
+                        } label: {
+                            Label("Choose Any Folder…", systemImage: "folder.badge.plus")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+
+                        Button {
+                            viewModel.isSafetySheetPresented = true
+                        } label: {
+                            Label("View Safety Hooks", systemImage: "lock.shield")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
+
+                    Toggle("Exclude Cloud Drives (iCloud, Google Drive, OneDrive, Dropbox)", isOn: $viewModel.excludeCloudDrives)
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHint("Prevents scanning synced cloud folders and un-downloaded iCloud files.")
                 }
             }
             .padding(24)

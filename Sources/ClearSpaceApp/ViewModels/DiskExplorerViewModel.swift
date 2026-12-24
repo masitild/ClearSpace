@@ -65,7 +65,14 @@ final class DiskExplorerViewModel {
     var scanError: String?
     var inaccessiblePaths: [URL] = []
     var skippedPermissionCount: Int = 0
+    var excludedCloudDriveCount: Int = 0
+    var excludedCloudDrivePaths: [URL] = []
+    var activeScanMaxDepth: Int? = nil
     var lastScanDuration: TimeInterval = 0
+
+    // Scan options
+    var excludeCloudDrives: Bool = true
+    var quickScanDepth: Int = 3
 
     // UI state
     var activeViewMode: WorkspaceViewMode = .treemap
@@ -217,7 +224,16 @@ final class DiskExplorerViewModel {
     }
 
     func startScanAll() {
-        startScan(url: URL(fileURLWithPath: "/"), runDuplicatesAfter: true)
+        startScan(url: URL(fileURLWithPath: "/"), maxDepth: nil, runDuplicatesAfter: true)
+    }
+
+    func startQuickScan(url: URL? = nil) {
+        let target = url ?? lastScanURL ?? URL(fileURLWithPath: NSHomeDirectory())
+        startScan(url: target, maxDepth: quickScanDepth, runDuplicatesAfter: false)
+    }
+
+    func startQuickScanAll() {
+        startScan(url: URL(fileURLWithPath: "/"), maxDepth: quickScanDepth, runDuplicatesAfter: false)
     }
 
     func stopAllScans() {
@@ -225,17 +241,21 @@ final class DiskExplorerViewModel {
         cancelDuplicateScan()
     }
 
-    func startScan(url: URL, runDuplicatesAfter: Bool = false) {
+    func startScan(url: URL, maxDepth: Int? = nil, runDuplicatesAfter: Bool = false) {
         cancelScan()
         let standardized = url.standardizedFileURL
         lastScanURL = standardized
         scanError = nil
         inaccessiblePaths = []
         skippedPermissionCount = 0
+        excludedCloudDriveCount = 0
+        excludedCloudDrivePaths = []
+        activeScanMaxDepth = maxDepth
         scanProgress = ScanProgress(currentPath: standardized.path)
         isScanning = true
         refreshVolumeInfo()
 
+        let options = ScanOptions(excludeCloudDrives: excludeCloudDrives, maxDepth: maxDepth)
         let scannerRef = self.scanner
         let storeRef = self.snapshotStore
         let reportProgress: @Sendable (ScanProgress) -> Void = { [weak self] progress in
@@ -247,7 +267,7 @@ final class DiskExplorerViewModel {
         scanTask = Task { [weak self] in
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try await scannerRef.scan(rootURL: standardized, onProgress: reportProgress)
+                    try await scannerRef.scan(rootURL: standardized, options: options, onProgress: reportProgress)
                 }.value
 
                 guard !Task.isCancelled else { return }
@@ -371,6 +391,9 @@ final class DiskExplorerViewModel {
         self.selectedNode = result.rootNode.children.first
         self.inaccessiblePaths = result.inaccessiblePaths
         self.skippedPermissionCount = result.skippedPermissionCount
+        self.excludedCloudDriveCount = result.excludedCloudDriveCount
+        self.excludedCloudDrivePaths = result.excludedCloudDrivePaths
+        self.activeScanMaxDepth = result.maxDepth
         self.lastScanDuration = result.durationSeconds
         self.activeSnapshotDate = capturedAt
         self.isRestoredFromSnapshot = fromSnapshot
@@ -383,6 +406,11 @@ final class DiskExplorerViewModel {
     func navigateInto(_ node: DiskNode) {
         guard node.isDirectory else {
             selectedNode = node
+            return
+        }
+        if node.isShallowSummary {
+            // Seamlessly perform a deep scan when the user opens a Quick Scan summary folder.
+            startScan(url: node.url, maxDepth: nil, runDuplicatesAfter: false)
             return
         }
         if let existingIndex = navigationStack.firstIndex(where: { $0.id == node.id }) {

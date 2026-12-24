@@ -14,6 +14,7 @@ public final class DiskNode: Identifiable, @unchecked Sendable {
     public let category: FileCategory
     public let junkClassification: JunkClassification?
     public let reclaimableSize: Int64
+    public let isShallowSummary: Bool
     public let children: [DiskNode]
 
     public init(
@@ -30,6 +31,7 @@ public final class DiskNode: Identifiable, @unchecked Sendable {
         category: FileCategory? = nil,
         junkClassification: JunkClassification? = nil,
         reclaimableSize: Int64? = nil,
+        isShallowSummary: Bool = false,
         children: [DiskNode] = []
     ) {
         self.id = id
@@ -51,6 +53,7 @@ public final class DiskNode: Identifiable, @unchecked Sendable {
         } else {
             self.reclaimableSize = children.reduce(0) { $0 + $1.reclaimableSize }
         }
+        self.isShallowSummary = isShallowSummary
         self.children = children
     }
 

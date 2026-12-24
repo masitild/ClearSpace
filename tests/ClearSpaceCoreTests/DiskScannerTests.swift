@@ -48,6 +48,66 @@ enum DiskScannerTests {
                 runner.fail("Unexpected error: \(error)")
             }
         }
+
+        await runner.test("DiskScanner: excludes cloud drives when enabled and respects direct root scan") {
+            let fm = FileManager.default
+            let root = URL(fileURLWithPath: "/tmp/clearspace-cloud-\(UUID().uuidString)")
+            let googleDrive = root.appendingPathComponent("Library/CloudStorage/GoogleDrive-test")
+            let mobileDocs = root.appendingPathComponent("Library/Mobile Documents")
+            let dropbox = root.appendingPathComponent("Dropbox")
+            let docs = root.appendingPathComponent("Documents")
+
+            try fm.createDirectory(at: googleDrive, withIntermediateDirectories: true)
+            try fm.createDirectory(at: mobileDocs, withIntermediateDirectories: true)
+            try fm.createDirectory(at: dropbox, withIntermediateDirectories: true)
+            try fm.createDirectory(at: docs, withIntermediateDirectories: true)
+
+            try Data(repeating: 0x01, count: 8_192).write(to: googleDrive.appendingPathComponent("big.bin"))
+            try Data(repeating: 0x02, count: 8_192).write(to: mobileDocs.appendingPathComponent("cloud.pdf"))
+            try Data(repeating: 0x03, count: 8_192).write(to: dropbox.appendingPathComponent("sync.bin"))
+            try Data(repeating: 0x04, count: 8_192).write(to: docs.appendingPathComponent("local.pdf"))
+
+            let scanner = DiskScanner()
+
+            let excluded = try await scanner.scan(rootURL: root, options: ScanOptions(excludeCloudDrives: true))
+            runner.expectEqual(excluded.totalFilesScanned, 1, "Only Documents/local.pdf should be scanned")
+            runner.expectEqual(excluded.excludedCloudDriveCount, 3, "All 3 cloud directories should be excluded")
+
+            let included = try await scanner.scan(rootURL: root, options: ScanOptions(excludeCloudDrives: false))
+            runner.expectEqual(included.totalFilesScanned, 4, "All 4 files should be scanned when disabled")
+            runner.expectEqual(included.excludedCloudDriveCount, 0)
+
+            let directCloud = try await scanner.scan(rootURL: dropbox, options: ScanOptions(excludeCloudDrives: true))
+            runner.expectEqual(directCloud.totalFilesScanned, 1, "Scanning Dropbox directly must still scan it")
+        }
+
+        await runner.test("DiskScanner: Quick Scan maxDepth sums deeper folders accurately via POSIX") {
+            let fm = FileManager.default
+            let root = URL(fileURLWithPath: "/tmp/clearspace-quick-\(UUID().uuidString)")
+            let deepDir = root.appendingPathComponent("a/b/c")
+            try fm.createDirectory(at: deepDir, withIntermediateDirectories: true)
+            try Data(repeating: 0x55, count: 32_768).write(to: deepDir.appendingPathComponent("deep.bin"))
+
+            let scanner = DiskScanner()
+            let quick = try await scanner.scan(
+                rootURL: root,
+                options: ScanOptions.quickScan(maxDepth: 2, excludeCloudDrives: true)
+            )
+            runner.expectEqual(quick.maxDepth, 2)
+            let nodeA = quick.rootNode.children.first { $0.name == "a" }
+            let nodeB = nodeA?.children.first { $0.name == "b" }
+            runner.expect(nodeB != nil, "Expected folder b at depth 2")
+            runner.expect(nodeB?.isShallowSummary == true, "Folder b should be a shallow summary")
+            runner.expect(nodeB?.children.isEmpty == true, "Folder b should not materialize deeper children")
+            runner.expect((nodeB?.logicalSize ?? 0) >= 32_768, "Quick Scan must still sum deep.bin logical size")
+            runner.expect((nodeB?.allocatedSize ?? 0) > 0, "Quick Scan must still sum deep.bin allocated size")
+            runner.expect((nodeB?.fileCount ?? 0) >= 1, "Quick Scan must still count deep.bin")
+
+            let full = try await scanner.scan(rootURL: root, options: ScanOptions(excludeCloudDrives: true, maxDepth: nil))
+            let fullB = full.rootNode.children.first { $0.name == "a" }?.children.first { $0.name == "b" }
+            runner.expect(fullB?.isShallowSummary == false, "Full scan must materialize full tree")
+            runner.expectEqual(fullB?.children.first?.name, "c")
+        }
     }
 
     private static func createFixtureDirectory() throws -> URL {

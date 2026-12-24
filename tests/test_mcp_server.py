@@ -194,6 +194,40 @@ class TestClearSpaceMCPServer(unittest.TestCase):
         names = {item["name"] for item in group["files"]}
         self.assertEqual(names, {"clip.mp4", "clip-copy.mp4"})
 
+    def test_exclude_cloud_drives_and_quick_scan_depth(self) -> None:
+        dropbox_dir = os.path.join(self.fixture_dir, "Dropbox")
+        deep_dir = os.path.join(self.fixture_dir, "Projects", "App", "Nested")
+        os.makedirs(dropbox_dir, exist_ok=True)
+        os.makedirs(deep_dir, exist_ok=True)
+        with open(os.path.join(dropbox_dir, "cloud.bin"), "wb") as f:
+            f.write(b"C" * 50_000)
+        with open(os.path.join(deep_dir, "deep.bin"), "wb") as f:
+            f.write(b"Z" * 40_000)
+
+        excluded = self.client.call_tool(
+            "scan_directory",
+            {"path": self.fixture_dir, "exclude_cloud_drives": True, "force_rescan": True},
+        )
+        self.assertTrue(excluded["exclude_cloud_drives"])
+        self.assertEqual(excluded["excluded_cloud_drive_count"], 1)
+        self.assertEqual(excluded["total_files_scanned"], 5)
+
+        included = self.client.call_tool(
+            "scan_directory",
+            {"path": self.fixture_dir, "exclude_cloud_drives": False, "force_rescan": True},
+        )
+        self.assertFalse(included["exclude_cloud_drives"])
+        self.assertEqual(included["excluded_cloud_drive_count"], 0)
+        self.assertEqual(included["total_files_scanned"], 6)
+
+        quick = self.client.call_tool(
+            "scan_directory",
+            {"path": self.fixture_dir, "exclude_cloud_drives": True, "max_depth": 1, "force_rescan": True},
+        )
+        self.assertEqual(quick["max_depth"], 1)
+        self.assertEqual(quick["total_files_scanned"], 5)
+        self.assertGreater(quick["total_allocated_bytes"], 300_000)
+
 
 if __name__ == "__main__":
     unittest.main()

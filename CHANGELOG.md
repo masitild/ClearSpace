@@ -4,6 +4,12 @@ All notable changes to ClearSpace are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.2] - 2026-12-24
+
+### Added
+- **Exclude Cloud Drives** (on by default): skips `Library/CloudStorage`, `Library/Mobile Documents`, iCloud un-downloaded placeholders, Google Drive, OneDrive, Dropbox, Box, MEGA, Nextcloud, and similar sync folders across `DiskScanner`, `ClearSpaceApp` (sidebar + welcome checkbox + breadcrumb badge), and `ClearSpaceMCP` (`exclude_cloud_drives`).
+- **Quick Scan (Upper Folder Levels)** (`⌘⇧Q`): fast upper-level tree scan (`2`, `3`, or `4` levels) summing deeper folders accurately via iterative POSIX `opendir`/`lstat`, with seamless deep scan when opening any summarized folder and `max_depth` support in `ClearSpaceMCP`.
+
 ## [0.3.1] - 2026-12-24
 
 ### Added

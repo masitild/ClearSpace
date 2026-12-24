@@ -274,7 +274,9 @@ public final class DuplicateDetector: Sendable {
             return
         }
         if !node.isDirectory {
-            if node.logicalSize >= minSize {
+            // Skip zero-block / dataless cloud placeholder files (0 bytes on disk; opening them
+            // can force macOS FileProvider/iCloud to download gigabytes onto the SSD).
+            if node.allocatedSize > 0 && node.logicalSize >= minSize {
                 buckets[node.logicalSize, default: []].append(node)
             }
             return
@@ -290,7 +292,15 @@ public final class DuplicateDetector: Sendable {
         }
     }
 
+    private static func isCloudPlaceholder(_ url: URL) -> Bool {
+        let vals = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
+        return CloudDriveClassifier.isCloudOnlyPlaceholder(values: vals)
+    }
+
     private static func partialSHA256(url: URL, logicalSize: Int64) -> String? {
+        if isCloudPlaceholder(url) {
+            return nil
+        }
         guard let handle = try? FileHandle(forReadingFrom: url) else {
             return nil
         }
@@ -314,6 +324,9 @@ public final class DuplicateDetector: Sendable {
     }
 
     private static func fullSHA256(url: URL) throws -> String? {
+        if isCloudPlaceholder(url) {
+            return nil
+        }
         guard let handle = try? FileHandle(forReadingFrom: url) else {
             return nil
         }

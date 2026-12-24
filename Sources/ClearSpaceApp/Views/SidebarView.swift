@@ -8,17 +8,71 @@ struct SidebarView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 diskSummaryCard
-                Button {
-                    viewModel.startScanAll()
-                } label: {
-                    Label("Scan All (Full Mac + Duplicates)", systemImage: "internaldrive.fill")
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
+
+                VStack(alignment: .leading, spacing: 7) {
+                    Button {
+                        viewModel.startQuickScanAll()
+                    } label: {
+                        Label("Quick Scan (Upper Folders)", systemImage: "bolt.fill")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    .disabled(viewModel.isAnyScanRunning)
+                    .help("Fast scan of Macintosh HD showing the top \(viewModel.quickScanDepth) folder levels (⌘⇧Q)")
+                    .accessibilityHint("Quickly scans upper-level folders across your Mac.")
+
+                    Button {
+                        viewModel.startScanAll()
+                    } label: {
+                        Label("Scan All (Full + Duplicates)", systemImage: "internaldrive.fill")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    .disabled(viewModel.isAnyScanRunning)
+                    .help("Deep scan of Macintosh HD (/), saves a snapshot, and runs duplicate detection (⌘⇧A)")
+                    .accessibilityHint("Runs a full deep disk scan and exact SHA-256 duplicate detection.")
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle(isOn: $viewModel.excludeCloudDrives) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text("Exclude Cloud Drives")
+                                    .font(.caption.weight(.medium))
+                                Text("iCloud, Google Drive, OneDrive, Dropbox")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+                        .disabled(viewModel.isAnyScanRunning)
+                        .help("Skips cloud-sync folders and un-downloaded iCloud placeholders during scans.")
+                        .accessibilityHint("When enabled, avoids scanning iCloud Drive, Google Drive, OneDrive, and Dropbox.")
+
+                        HStack {
+                            Text("Quick Depth")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Picker("Quick Scan Depth", selection: $viewModel.quickScanDepth) {
+                                Text("2 levels").tag(2)
+                                Text("3 levels").tag(3)
+                                Text("4 levels").tag(4)
+                            }
+                            .pickerStyle(.menu)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                            .frame(width: 96)
+                            .disabled(viewModel.isAnyScanRunning)
+                            .accessibilityLabel("Quick Scan folder depth")
+                        }
+                    }
+                    .padding(8)
+                    .background(Color(nsColor: .controlBackgroundColor).opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
-                .disabled(viewModel.isAnyScanRunning)
-                .help("Scans Macintosh HD (/), saves a snapshot, and runs duplicate detection (⌘⇧A)")
+
                 locationsSection
                 if !viewModel.savedSnapshots.isEmpty {
                     snapshotsSection

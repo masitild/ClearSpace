@@ -92,5 +92,39 @@ enum DuplicateDetectorTests {
             )
             runner.expectEqual(included.groups.count, 1, "Package internals should be detected when disabled")
         }
+
+        await runner.test("DuplicateDetector: skips dataless cloud placeholders (allocatedSize == 0)") {
+            let fake1 = DiskNode(
+                name: "cloud-copy-1.mov",
+                url: URL(fileURLWithPath: "/tmp/nonexistent-cloud-1.mov"),
+                isDirectory: false,
+                allocatedSize: 0,
+                logicalSize: 500_000_000,
+                fileCount: 1
+            )
+            let fake2 = DiskNode(
+                name: "cloud-copy-2.mov",
+                url: URL(fileURLWithPath: "/tmp/nonexistent-cloud-2.mov"),
+                isDirectory: false,
+                allocatedSize: 0,
+                logicalSize: 500_000_000,
+                fileCount: 1
+            )
+            let root = DiskNode(
+                name: "cloud",
+                url: URL(fileURLWithPath: "/tmp"),
+                isDirectory: true,
+                allocatedSize: 0,
+                logicalSize: 1_000_000_000,
+                fileCount: 2,
+                children: [fake1, fake2]
+            )
+            let report = try await DuplicateDetector().findDuplicates(
+                in: root,
+                options: DuplicateScanOptions(minFileSizeBytes: 100_000)
+            )
+            runner.expectEqual(report.groups.count, 0, "Dataless files must not be hashed or flagged as wasted space")
+            runner.expectEqual(report.totalWastedBytes, 0)
+        }
     }
 }

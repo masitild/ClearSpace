@@ -12,6 +12,24 @@ struct InspectorView: View {
                     Divider()
                     metadataGrid(node)
 
+                    if node.isShallowSummary {
+                        Divider()
+                        HStack(spacing: 8) {
+                            Image(systemName: "bolt.fill")
+                                .foregroundStyle(.blue)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Quick Scan Summary")
+                                    .font(.caption.weight(.semibold))
+                                Text("Total size and count are summed accurately. Open to inspect deeper files inside.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+                    }
+
                     if let junk = node.junkClassification {
                         Divider()
                         junkCard(junk, reclaimable: node.reclaimableSize)
@@ -156,8 +174,11 @@ struct InspectorView: View {
                 Button {
                     viewModel.navigateInto(node)
                 } label: {
-                    Label("Open Folder in ClearSpace", systemImage: "folder.badge.gearshape")
-                        .frame(maxWidth: .infinity)
+                    Label(
+                        node.isShallowSummary ? "Deep Scan Folder" : "Open Folder in ClearSpace",
+                        systemImage: node.isShallowSummary ? "bolt.badge.clock.fill" : "folder.badge.gearshape"
+                    )
+                    .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
             }

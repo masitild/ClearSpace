@@ -182,6 +182,14 @@ actor MCPServer {
                             "type": .string("integer"),
                             "description": .string("Number of largest immediate children to include (default: 15, max: 100)."),
                         ]),
+                        "exclude_cloud_drives": .object([
+                            "type": .string("boolean"),
+                            "description": .string("Skip cloud-sync folders (iCloud, Google Drive, OneDrive, Dropbox, etc.) and un-downloaded placeholders (default: true)."),
+                        ]),
+                        "max_depth": .object([
+                            "type": .string("integer"),
+                            "description": .string("Optional Quick Scan depth (e.g., 2, 3, or 4) that keeps only upper folder levels in the tree while summing deeper sizes rapidly. Omit for full deep scan."),
+                        ]),
                     ]),
                 ]),
                 "annotations": readOnlyAnnotations(),
@@ -206,6 +214,7 @@ actor MCPServer {
                         "search": .object(["type": .string("string"), "description": .string("Optional case-insensitive filename or path substring.")]),
                         "scope": .object(["type": .string("string"), "description": .string("'current_folder' or 'all_matching_files' (default: 'all_matching_files').")]),
                         "limit": .object(["type": .string("integer"), "description": .string("Maximum items to return (default: 25, max: 200).")]),
+                        "exclude_cloud_drives": .object(["type": .string("boolean"), "description": .string("Skip cloud-sync folders (default: true).")]),
                         "force_rescan": .object(["type": .string("boolean"), "description": .string("Force a fresh scan (default: false).")]),
                     ]),
                 ]),
@@ -220,6 +229,7 @@ actor MCPServer {
                         "path": .object(["type": .string("string"), "description": .string("Directory path (default: '~').")]),
                         "junk_category": .object(["type": .string("string"), "description": .string("Optional single JunkCategory to focus on.")]),
                         "items_per_group": .object(["type": .string("integer"), "description": .string("Max items returned per category (default: 15, max: 100).")]),
+                        "exclude_cloud_drives": .object(["type": .string("boolean"), "description": .string("Skip cloud-sync folders (default: true).")]),
                         "force_rescan": .object(["type": .string("boolean"), "description": .string("Force a fresh scan (default: false).")]),
                     ]),
                 ]),
@@ -233,6 +243,7 @@ actor MCPServer {
                     "properties": .object([
                         "path": .object(["type": .string("string"), "description": .string("Directory path (default: '~').")]),
                         "extensions_limit": .object(["type": .string("integer"), "description": .string("Number of top extensions to return (default: 20, max: 100).")]),
+                        "exclude_cloud_drives": .object(["type": .string("boolean"), "description": .string("Skip cloud-sync folders (default: true).")]),
                         "force_rescan": .object(["type": .string("boolean"), "description": .string("Force a fresh scan (default: false).")]),
                     ]),
                 ]),
@@ -257,6 +268,7 @@ actor MCPServer {
                         "min_size_kb": .object(["type": .string("integer"), "description": .string("Minimum file size in KB to consider (default: 100).")]),
                         "skip_inside_packages": .object(["type": .string("boolean"), "description": .string("Skip internal files inside .app/.framework bundles (default: true).")]),
                         "limit": .object(["type": .string("integer"), "description": .string("Maximum duplicate groups to return (default: 25, max: 200).")]),
+                        "exclude_cloud_drives": .object(["type": .string("boolean"), "description": .string("Skip cloud-sync folders (default: true).")]),
                         "force_rescan": .object(["type": .string("boolean"), "description": .string("Force a fresh directory scan (default: false).")]),
                     ]),
                 ]),
@@ -288,7 +300,14 @@ actor MCPServer {
                 let rawPath = args["path"]?.stringValue ?? "~"
                 let force = args["force_rescan"]?.boolValue ?? false
                 let limit = min(100, max(1, args["top_items_limit"]?.intValue ?? 15))
-                let loaded = try await getOrScan(path: rawPath, forceRescan: force)
+                let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
+                let maxDepth = args["max_depth"]?.intValue.map { max(1, $0) }
+                let loaded = try await getOrScan(
+                    path: rawPath,
+                    excludeCloudDrives: excludeCloud,
+                    maxDepth: maxDepth,
+                    forceRescan: force
+                )
                 result = MCPResponseBuilder.toolJSONResult(
                     scanSummaryJSON(loaded.result, topItemsLimit: limit, fromSnapshot: loaded.fromSnapshot, capturedAt: loaded.capturedAt)
                 )
@@ -296,15 +315,27 @@ actor MCPServer {
             case "list_largest_items":
                 let rawPath = args["path"]?.stringValue ?? "~"
                 let force = args["force_rescan"]?.boolValue ?? false
-                let loaded = try await getOrScan(path: rawPath, forceRescan: force)
+                let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
+                let loaded = try await getOrScan(
+                    path: rawPath,
+                    excludeCloudDrives: excludeCloud,
+                    maxDepth: nil,
+                    forceRescan: force
+                )
                 result = MCPResponseBuilder.toolJSONResult(listLargestItemsJSON(scan: loaded.result, args: args))
 
             case "find_not_needed_files":
                 let rawPath = args["path"]?.stringValue ?? "~"
                 let force = args["force_rescan"]?.boolValue ?? false
+                let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
                 let perGroup = min(100, max(1, args["items_per_group"]?.intValue ?? 15))
                 let filterCat = args["junk_category"]?.stringValue.flatMap { JunkCategory(rawValue: $0) }
-                let loaded = try await getOrScan(path: rawPath, forceRescan: force)
+                let loaded = try await getOrScan(
+                    path: rawPath,
+                    excludeCloudDrives: excludeCloud,
+                    maxDepth: nil,
+                    forceRescan: force
+                )
                 result = MCPResponseBuilder.toolJSONResult(
                     notNeededJSON(scan: loaded.result, filterCategory: filterCat, itemsPerGroup: perGroup)
                 )
@@ -312,8 +343,14 @@ actor MCPServer {
             case "get_space_breakdown":
                 let rawPath = args["path"]?.stringValue ?? "~"
                 let force = args["force_rescan"]?.boolValue ?? false
+                let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
                 let extLimit = min(100, max(1, args["extensions_limit"]?.intValue ?? 20))
-                let loaded = try await getOrScan(path: rawPath, forceRescan: force)
+                let loaded = try await getOrScan(
+                    path: rawPath,
+                    excludeCloudDrives: excludeCloud,
+                    maxDepth: nil,
+                    forceRescan: force
+                )
                 result = MCPResponseBuilder.toolJSONResult(breakdownJSON(scan: loaded.result, extensionsLimit: extLimit))
 
             case "list_snapshots":
@@ -322,10 +359,16 @@ actor MCPServer {
             case "find_duplicate_files":
                 let rawPath = args["path"]?.stringValue ?? "~"
                 let force = args["force_rescan"]?.boolValue ?? false
+                let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
                 let minKB = max(1, args["min_size_kb"]?.intValue ?? 100)
                 let skipPackages = args["skip_inside_packages"]?.boolValue ?? true
                 let limit = min(200, max(1, args["limit"]?.intValue ?? 25))
-                let loaded = try await getOrScan(path: rawPath, forceRescan: force)
+                let loaded = try await getOrScan(
+                    path: rawPath,
+                    excludeCloudDrives: excludeCloud,
+                    maxDepth: nil,
+                    forceRescan: force
+                )
                 let options = DuplicateScanOptions(
                     minFileSizeBytes: Int64(minKB) * 1_000,
                     skipInsidePackages: skipPackages,
@@ -350,19 +393,30 @@ actor MCPServer {
         return URL(fileURLWithPath: expanded).standardizedFileURL
     }
 
-    private func getOrScan(path: String, forceRescan: Bool) async throws -> (result: ScanResult, fromSnapshot: Bool, capturedAt: Date) {
+    private func getOrScan(
+        path: String,
+        excludeCloudDrives: Bool,
+        maxDepth: Int?,
+        forceRescan: Bool
+    ) async throws -> (result: ScanResult, fromSnapshot: Bool, capturedAt: Date) {
         let url = resolveURL(path)
-        let key = url.path
-        if !forceRescan, let cached = scanCache[key] {
+        let depthKey = maxDepth.map(String.init) ?? "full"
+        let cacheKey = "\(url.path)|cloud=\(excludeCloudDrives)|depth=\(depthKey)"
+        if !forceRescan, let cached = scanCache[cacheKey] {
             return (cached.result, true, cached.capturedAt)
         }
-        if !forceRescan, let stored = try? snapshotStore.loadLatest(for: url) {
-            scanCache[key] = (stored.scanResult, stored.metadata.capturedAt)
+        if !forceRescan,
+           let stored = try? snapshotStore.loadLatest(for: url),
+           stored.scanResult.maxDepth == maxDepth,
+           stored.scanResult.excludedCloudDrives == excludeCloudDrives
+        {
+            scanCache[cacheKey] = (stored.scanResult, stored.metadata.capturedAt)
             return (stored.scanResult, true, stored.metadata.capturedAt)
         }
-        let result = try await scanner.scan(rootURL: url)
+        let options = ScanOptions(excludeCloudDrives: excludeCloudDrives, maxDepth: maxDepth)
+        let result = try await scanner.scan(rootURL: url, options: options)
         let capturedAt = Date()
-        scanCache[key] = (result, capturedAt)
+        scanCache[cacheKey] = (result, capturedAt)
         _ = try? snapshotStore.save(scanResult: result, capturedAt: capturedAt)
         return (result, false, capturedAt)
     }
@@ -479,6 +533,10 @@ actor MCPServer {
             "total_files_scanned": .int(Int64(scan.totalFilesScanned)),
             "total_directories_scanned": .int(Int64(scan.totalDirectoriesScanned)),
             "skipped_permission_count": .int(Int64(scan.skippedPermissionCount)),
+            "exclude_cloud_drives": .bool(scan.excludedCloudDrives),
+            "excluded_cloud_drive_count": .int(Int64(scan.excludedCloudDriveCount)),
+            "excluded_cloud_drive_paths": .array(scan.excludedCloudDrivePaths.map { .string($0.path) }),
+            "max_depth": scan.maxDepth.map { .int(Int64($0)) } ?? .null,
             "duration_seconds": .double((scan.durationSeconds * 1000).rounded() / 1000.0),
             "reclaimable_bytes": .int(junk.totalReclaimableBytes),
             "reclaimable_formatted": .string(ByteFormatting.string(from: junk.totalReclaimableBytes)),

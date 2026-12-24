@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct ScanProgress: Sendable, Equatable {
@@ -6,6 +7,7 @@ public struct ScanProgress: Sendable, Equatable {
     public let totalBytesFound: Int64
     public let reclaimableBytesFound: Int64
     public let skippedPermissionCount: Int
+    public let excludedCloudDriveCount: Int
     public let currentPath: String
 
     public init(
@@ -14,6 +16,7 @@ public struct ScanProgress: Sendable, Equatable {
         totalBytesFound: Int64 = 0,
         reclaimableBytesFound: Int64 = 0,
         skippedPermissionCount: Int = 0,
+        excludedCloudDriveCount: Int = 0,
         currentPath: String = ""
     ) {
         self.filesScanned = filesScanned
@@ -21,6 +24,7 @@ public struct ScanProgress: Sendable, Equatable {
         self.totalBytesFound = totalBytesFound
         self.reclaimableBytesFound = reclaimableBytesFound
         self.skippedPermissionCount = skippedPermissionCount
+        self.excludedCloudDriveCount = excludedCloudDriveCount
         self.currentPath = currentPath
     }
 }
@@ -31,6 +35,10 @@ public struct ScanResult: Sendable {
     public let totalDirectoriesScanned: Int
     public let skippedPermissionCount: Int
     public let inaccessiblePaths: [URL]
+    public let excludedCloudDriveCount: Int
+    public let excludedCloudDrivePaths: [URL]
+    public let maxDepth: Int?
+    public let excludedCloudDrives: Bool
     public let durationSeconds: TimeInterval
 
     public init(
@@ -39,6 +47,10 @@ public struct ScanResult: Sendable {
         totalDirectoriesScanned: Int,
         skippedPermissionCount: Int,
         inaccessiblePaths: [URL],
+        excludedCloudDriveCount: Int = 0,
+        excludedCloudDrivePaths: [URL] = [],
+        maxDepth: Int? = nil,
+        excludedCloudDrives: Bool = false,
         durationSeconds: TimeInterval
     ) {
         self.rootNode = rootNode
@@ -46,6 +58,10 @@ public struct ScanResult: Sendable {
         self.totalDirectoriesScanned = totalDirectoriesScanned
         self.skippedPermissionCount = skippedPermissionCount
         self.inaccessiblePaths = inaccessiblePaths
+        self.excludedCloudDriveCount = excludedCloudDriveCount
+        self.excludedCloudDrivePaths = excludedCloudDrivePaths
+        self.maxDepth = maxDepth
+        self.excludedCloudDrives = excludedCloudDrives
         self.durationSeconds = durationSeconds
     }
 }
@@ -65,9 +81,11 @@ public enum DiskScannerError: Error, LocalizedError, Sendable {
 }
 
 /// Strictly read-only, cancellable macOS disk scanner.
-/// - Reports APFS allocated block size (`totalFileAllocatedSizeKey` / `fileAllocatedSizeKey`)
+/// - Reports APFS allocated block size (`totalFileAllocatedSizeKey` / `fileAllocatedSizeKey` or `st_blocks * 512`)
 /// - Never follows symbolic links (prevents symlink loops & double counting)
 /// - Respects volume boundaries when scanning `/` to avoid APFS/mount double counting
+/// - Optionally excludes cloud-sync directories and un-downloaded iCloud placeholders
+/// - Optionally caps interactive tree depth (`maxDepth`) for fast Quick Scans using POSIX `opendir`/`lstat`
 public final class DiskScanner: Sendable {
     private static let resourceKeys: [URLResourceKey] = [
         .isDirectoryKey,
@@ -79,6 +97,8 @@ public final class DiskScanner: Sendable {
         .fileSizeKey,
         .contentModificationDateKey,
         .volumeIdentifierKey,
+        .isUbiquitousItemKey,
+        .ubiquitousItemDownloadingStatusKey,
     ]
     private static let resourceKeySet = Set(resourceKeys)
 
@@ -98,6 +118,7 @@ public final class DiskScanner: Sendable {
 
     public func scan(
         rootURL: URL,
+        options: ScanOptions = ScanOptions(),
         onProgress: (@Sendable (ScanProgress) -> Void)? = nil
     ) async throws -> ScanResult {
         let startTime = CFAbsoluteTimeGetCurrent()
@@ -116,12 +137,20 @@ public final class DiskScanner: Sendable {
         let rootVolumeID = rootValues?.volumeIdentifier as? NSObject
         let isScanningSystemRoot = standardizedURL.path == "/"
 
+        var rootStat = stat()
+        let rootDev: dev_t? = (lstat(standardizedURL.path, &rootStat) == 0) ? rootStat.st_dev : nil
+        let customExclusions = Set(options.customExcludedPaths.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
+
         var state = MutableScanState(startTime: startTime, onProgress: onProgress)
         let rootNode = try scanDirectory(
             url: standardizedURL,
             values: rootValues,
             rootVolumeID: rootVolumeID,
+            rootDev: rootDev,
             isScanningSystemRoot: isScanningSystemRoot,
+            depth: 0,
+            options: options,
+            customExclusions: customExclusions,
             state: &state
         )
 
@@ -134,6 +163,10 @@ public final class DiskScanner: Sendable {
             totalDirectoriesScanned: state.directoriesScanned,
             skippedPermissionCount: state.skippedPermissionCount,
             inaccessiblePaths: state.inaccessiblePaths,
+            excludedCloudDriveCount: state.excludedCloudDriveCount,
+            excludedCloudDrivePaths: state.excludedCloudDrivePaths,
+            maxDepth: options.maxDepth,
+            excludedCloudDrives: options.excludeCloudDrives,
             durationSeconds: duration
         )
     }
@@ -142,10 +175,44 @@ public final class DiskScanner: Sendable {
         url: URL,
         values: URLResourceValues?,
         rootVolumeID: NSObject?,
+        rootDev: dev_t?,
         isScanningSystemRoot: Bool,
+        depth: Int,
+        options: ScanOptions,
+        customExclusions: Set<String>,
         state: inout MutableScanState
     ) throws -> DiskNode {
         try Task.checkCancellation()
+
+        // Quick Scan shallow boundary: sum subtree rapidly via POSIX without materializing deeper nodes.
+        if let maxDepth = options.maxDepth, depth >= maxDepth {
+            let totals = try accumulateSubtreePOSIX(
+                rootPath: url.path,
+                rootDev: rootDev,
+                isScanningSystemRoot: isScanningSystemRoot,
+                options: options,
+                customExclusions: customExclusions,
+                state: &state
+            )
+            let dirIsPackage = values?.isPackage ?? false
+            let dirJunk = JunkClassifier.classify(url: url, isDirectory: true, sizeBytes: totals.allocated)
+            let dirReclaimable: Int64 = dirJunk != nil ? totals.allocated : 0
+
+            return DiskNode(
+                name: url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent,
+                url: url,
+                isDirectory: true,
+                isPackage: dirIsPackage,
+                allocatedSize: totals.allocated,
+                logicalSize: totals.logical,
+                fileCount: totals.fileCount,
+                modificationDate: values?.contentModificationDate,
+                junkClassification: dirJunk,
+                reclaimableSize: dirReclaimable,
+                isShallowSummary: true,
+                children: []
+            )
+        }
 
         state.directoriesScanned += 1
         state.emitProgress(currentPath: url.path, force: false)
@@ -192,6 +259,9 @@ public final class DiskScanner: Sendable {
             if isScanningSystemRoot && Self.skippedRootSubpaths.contains(childPath) {
                 continue
             }
+            if customExclusions.contains(childPath) {
+                continue
+            }
 
             let childValues = try? childURL.resourceValues(forKeys: Self.resourceKeySet)
             let isSymlink = childValues?.isSymbolicLink ?? false
@@ -223,6 +293,10 @@ public final class DiskScanner: Sendable {
             }
 
             if isDir {
+                if options.excludeCloudDrives && CloudDriveClassifier.isCloudDriveDirectory(url: childURL) {
+                    state.recordExcludedCloud(url: childURL)
+                    continue
+                }
                 if let rootVol = rootVolumeID,
                    let childVol = childValues?.volumeIdentifier as? NSObject,
                    !rootVol.isEqual(childVol)
@@ -233,7 +307,11 @@ public final class DiskScanner: Sendable {
                     url: childURL,
                     values: childValues,
                     rootVolumeID: rootVolumeID,
+                    rootDev: rootDev,
                     isScanningSystemRoot: isScanningSystemRoot,
+                    depth: depth + 1,
+                    options: options,
+                    customExclusions: customExclusions,
                     state: &state
                 )
                 children.append(dirNode)
@@ -241,6 +319,10 @@ public final class DiskScanner: Sendable {
                 totalLogical += dirNode.logicalSize
                 totalFileCount += dirNode.fileCount
             } else {
+                if options.excludeCloudDrives && CloudDriveClassifier.isCloudOnlyPlaceholder(values: childValues) {
+                    state.recordExcludedCloud(url: childURL)
+                    continue
+                }
                 let allocSize = Self.allocatedSize(from: childValues)
                 let logSize = Self.logicalSize(from: childValues, fallback: allocSize)
                 let junk = JunkClassifier.classify(url: childURL, isDirectory: false, sizeBytes: allocSize)
@@ -273,12 +355,9 @@ public final class DiskScanner: Sendable {
 
         let dirIsPackage = values?.isPackage ?? false
         let dirJunk = JunkClassifier.classify(url: url, isDirectory: true, sizeBytes: totalAllocated)
-        let dirReclaimable: Int64
-        if dirJunk != nil {
-            dirReclaimable = totalAllocated
-        } else {
-            dirReclaimable = children.reduce(0) { $0 + $1.reclaimableSize }
-        }
+        let dirReclaimable: Int64 = dirJunk != nil
+            ? totalAllocated
+            : children.reduce(0) { $0 + $1.reclaimableSize }
 
         return DiskNode(
             name: url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent,
@@ -293,6 +372,97 @@ public final class DiskScanner: Sendable {
             reclaimableSize: dirReclaimable,
             children: children
         )
+    }
+
+    private func accumulateSubtreePOSIX(
+        rootPath: String,
+        rootDev: dev_t?,
+        isScanningSystemRoot: Bool,
+        options: ScanOptions,
+        customExclusions: Set<String>,
+        state: inout MutableScanState
+    ) throws -> (allocated: Int64, logical: Int64, fileCount: Int) {
+        var totalAllocated: Int64 = 0
+        var totalLogical: Int64 = 0
+        var totalFiles = 0
+        var entryCounter = 0
+
+        var stack: [String] = [rootPath]
+        while let currentDir = stack.popLast() {
+            state.directoriesScanned += 1
+            guard let dir = opendir(currentDir) else {
+                state.skippedPermissionCount += 1
+                if state.inaccessiblePaths.count < 50 {
+                    state.inaccessiblePaths.append(URL(fileURLWithPath: currentDir))
+                }
+                continue
+            }
+            defer { closedir(dir) }
+
+            while let entryPtr = readdir(dir) {
+                entryCounter += 1
+                if entryCounter % 512 == 0 {
+                    try Task.checkCancellation()
+                }
+
+                let name = withUnsafePointer(to: &entryPtr.pointee.d_name) { tuplePtr in
+                    tuplePtr.withMemoryRebound(to: CChar.self, capacity: Int(NAME_MAX) + 1) {
+                        String(cString: $0)
+                    }
+                }
+                if name == "." || name == ".." {
+                    continue
+                }
+
+                let childPath = currentDir == "/" ? "/\(name)" : "\(currentDir)/\(name)"
+                if isScanningSystemRoot && Self.skippedRootSubpaths.contains(childPath) {
+                    continue
+                }
+                if customExclusions.contains(childPath) {
+                    continue
+                }
+
+                var st = stat()
+                if lstat(childPath, &st) != 0 {
+                    continue
+                }
+
+                let mode = st.st_mode & S_IFMT
+                if mode == S_IFLNK {
+                    let alloc = Int64(st.st_blocks) * 512
+                    let log = Int64(st.st_size)
+                    totalAllocated += alloc
+                    totalLogical += log
+                    totalFiles += 1
+                    state.filesScanned += 1
+                    state.totalBytesFound += alloc
+                    continue
+                }
+
+                if mode == S_IFDIR {
+                    if let rootDev, st.st_dev != rootDev {
+                        continue
+                    }
+                    if options.excludeCloudDrives && CloudDriveClassifier.isCloudDrivePath(childPath, lastComponent: name) {
+                        state.recordExcludedCloud(url: URL(fileURLWithPath: childPath))
+                        continue
+                    }
+                    stack.append(childPath)
+                } else {
+                    let alloc = Int64(st.st_blocks) * 512
+                    let log = Int64(st.st_size)
+                    totalAllocated += alloc
+                    totalLogical += log
+                    totalFiles += 1
+                    state.filesScanned += 1
+                    state.totalBytesFound += alloc
+                }
+            }
+
+            state.emitProgress(currentPath: currentDir, force: false)
+        }
+
+        return (totalAllocated, totalLogical, totalFiles)
     }
 
     private static func allocatedSize(from values: URLResourceValues?) -> Int64 {
@@ -330,6 +500,8 @@ public final class DiskScanner: Sendable {
         var reclaimableBytesFound: Int64 = 0
         var skippedPermissionCount: Int = 0
         var inaccessiblePaths: [URL] = []
+        var excludedCloudDriveCount: Int = 0
+        var excludedCloudDrivePaths: [URL] = []
         var lastReportTime: CFAbsoluteTime
         var lastReportedItems: Int = 0
         let onProgress: (@Sendable (ScanProgress) -> Void)?
@@ -337,6 +509,13 @@ public final class DiskScanner: Sendable {
         init(startTime: CFAbsoluteTime, onProgress: (@Sendable (ScanProgress) -> Void)?) {
             self.lastReportTime = startTime
             self.onProgress = onProgress
+        }
+
+        mutating func recordExcludedCloud(url: URL) {
+            excludedCloudDriveCount += 1
+            if excludedCloudDrivePaths.count < 50 {
+                excludedCloudDrivePaths.append(url)
+            }
         }
 
         mutating func emitProgress(currentPath: String, force: Bool) {
@@ -353,6 +532,7 @@ public final class DiskScanner: Sendable {
                         totalBytesFound: totalBytesFound,
                         reclaimableBytesFound: reclaimableBytesFound,
                         skippedPermissionCount: skippedPermissionCount,
+                        excludedCloudDriveCount: excludedCloudDriveCount,
                         currentPath: currentPath
                     )
                 )

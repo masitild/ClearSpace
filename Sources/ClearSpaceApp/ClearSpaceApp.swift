@@ -31,6 +31,12 @@ struct ClearSpaceApp: App {
                 }
                 .keyboardShortcut("o", modifiers: [.command])
 
+                Button("Quick Scan (Upper Folders)") {
+                    viewModel.startQuickScanAll()
+                }
+                .keyboardShortcut("q", modifiers: [.command, .shift])
+                .disabled(viewModel.isAnyScanRunning)
+
                 Button("Scan All (Full Mac + Duplicates)") {
                     viewModel.startScanAll()
                 }

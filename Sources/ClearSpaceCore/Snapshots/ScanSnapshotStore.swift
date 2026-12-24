@@ -109,6 +109,10 @@ public final class ScanSnapshotStore: @unchecked Sendable {
             totalDirectoriesScanned: scanResult.totalDirectoriesScanned,
             skippedPermissionCount: scanResult.skippedPermissionCount,
             inaccessiblePaths: scanResult.inaccessiblePaths.map(\.path),
+            excludedCloudDriveCount: scanResult.excludedCloudDriveCount,
+            excludedCloudDrivePaths: scanResult.excludedCloudDrivePaths.map(\.path),
+            maxDepth: scanResult.maxDepth,
+            excludedCloudDrives: scanResult.excludedCloudDrives,
             durationSeconds: scanResult.durationSeconds
         )
 
@@ -165,6 +169,10 @@ public final class ScanSnapshotStore: @unchecked Sendable {
             totalDirectoriesScanned: payload.totalDirectoriesScanned,
             skippedPermissionCount: payload.skippedPermissionCount,
             inaccessiblePaths: payload.inaccessiblePaths.map { URL(fileURLWithPath: $0) },
+            excludedCloudDriveCount: payload.excludedCloudDriveCount ?? 0,
+            excludedCloudDrivePaths: (payload.excludedCloudDrivePaths ?? []).map { URL(fileURLWithPath: $0) },
+            maxDepth: payload.maxDepth,
+            excludedCloudDrives: payload.excludedCloudDrives ?? false,
             durationSeconds: payload.durationSeconds
         )
         return StoredScanSnapshot(metadata: payload.metadata, scanResult: scanResult)
@@ -203,6 +211,10 @@ private struct CodableScanSnapshot: Codable {
     let totalDirectoriesScanned: Int
     let skippedPermissionCount: Int
     let inaccessiblePaths: [String]
+    let excludedCloudDriveCount: Int?
+    let excludedCloudDrivePaths: [String]?
+    let maxDepth: Int?
+    let excludedCloudDrives: Bool?
     let durationSeconds: TimeInterval
 }
 
@@ -219,6 +231,7 @@ private struct CodableDiskNode: Codable {
     let category: FileCategory
     let junkClassification: JunkClassification?
     let reclaimableSize: Int64
+    let isShallowSummary: Bool?
     let children: [CodableDiskNode]
 
     init(from node: DiskNode) {
@@ -234,6 +247,7 @@ private struct CodableDiskNode: Codable {
         self.category = node.category
         self.junkClassification = node.junkClassification
         self.reclaimableSize = node.reclaimableSize
+        self.isShallowSummary = node.isShallowSummary
         self.children = node.children.map(CodableDiskNode.init(from:))
     }
 
@@ -251,6 +265,7 @@ private struct CodableDiskNode: Codable {
             category: category,
             junkClassification: junkClassification,
             reclaimableSize: reclaimableSize,
+            isShallowSummary: isShallowSummary ?? false,
             children: children.map { $0.toDiskNode() }
         )
     }
