@@ -4,7 +4,7 @@ Thank you for helping make ClearSpace safer and better for macOS users.
 
 ## Core Safety Rule
 
-**ClearSpace Phase 1 is strictly read-only.** Do not introduce destructive filesystem APIs (`removeItem(`, `trashItem(`, `unlink(`, `rmdir(`, `truncate(`) into `Sources/`. The automated `SafetyAuditTests` suite and `.agents/hooks/deletion_guard.py` enforce this rule.
+**ClearSpace launches in Read-Only Safe Mode and contains zero permanent deletion APIs.** Do not introduce `removeItem(`, `unlink(`, `rmdir(`, or `truncate(` anywhere in `Sources/`. `FileManager.trashItem` is permitted **only** inside `Sources/ClearSpaceCore/Safety/SafeTrashExecutor.swift`, strictly gated by `SafetyGuard.authorizeMoveToTrash(_:)`. The automated `SafetyAuditTests` suite and `.agents/hooks/deletion_guard.py` (best-effort guardrail) enforce this policy.
 
 ## Development Setup
 

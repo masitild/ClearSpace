@@ -1,0 +1,229 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading 'v' (defaults to VERSION file)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve and verify release version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          FILE_VERSION="$(tr -d '[:space:]' < VERSION)"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            if [[ "${TAG_VERSION}" != "${FILE_VERSION}" ]]; then
+              echo "ERROR: Tag v${TAG_VERSION} does not match VERSION (${FILE_VERSION})." >&2
+              exit 1
+            fi
+            RELEASE_VERSION="${TAG_VERSION}"
+          elif [[ -n "${INPUT_VERSION}" ]]; then
+            RELEASE_VERSION="${INPUT_VERSION#v}"
+          else
+            RELEASE_VERSION="${FILE_VERSION}"
+          fi
+          echo "version=${RELEASE_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag=v${RELEASE_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved release version: ${RELEASE_VERSION} (tag v${RELEASE_VERSION})"
+
+      - name: Check toolchain
+        run: |
+          sw_vers
+          swift --version
+          python3 --version
+
+      - name: Run safety hook unit tests
+        run: python3 -m unittest tests/test_deletion_guard.py -v
+
+      - name: Run Swift tests & static safety audit
+        run: make test-swift
+
+      - name: Configure optional Apple Developer ID signing & notarization
+        id: signing
+        env:
+          CERT_P12: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          if [[ -n "${CERT_P12}" && -n "${CERT_PASSWORD}" ]]; then
+            KEYCHAIN_PATH="${RUNNER_TEMP}/clearspace-signing.keychain-db"
+            KEYCHAIN_PASSWORD="$(uuidgen)"
+            CERT_PATH="${RUNNER_TEMP}/developer-id.p12"
+
+            printf '%s' "${CERT_P12}" | base64 --decode -o "${CERT_PATH}"
+            security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+            security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+            security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+            security import "${CERT_PATH}" -P "${CERT_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+            security list-keychain -d user -s "${KEYCHAIN_PATH}"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+
+            IDENTITY="${SIGNING_IDENTITY}"
+            if [[ -z "${IDENTITY}" ]]; then
+              IDENTITY="$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | awk -F'"' '/Developer ID Application/ { print $2; exit }')"
+            fi
+            if [[ -z "${IDENTITY}" ]]; then
+              echo "ERROR: Could not locate a Developer ID Application signing identity." >&2
+              exit 1
+            fi
+            echo "codesign_identity=${IDENTITY}" >> "${GITHUB_OUTPUT}"
+
+            if [[ -n "${APPLE_ID}" && -n "${APPLE_TEAM_ID}" && -n "${APPLE_APP_SPECIFIC_PASSWORD}" ]]; then
+              xcrun notarytool store-credentials "clearspace-notary" \
+                --apple-id "${APPLE_ID}" \
+                --team-id "${APPLE_TEAM_ID}" \
+                --password "${APPLE_APP_SPECIFIC_PASSWORD}" \
+                --keychain "${KEYCHAIN_PATH}"
+              echo "notary_profile=clearspace-notary" >> "${GITHUB_OUTPUT}"
+              echo "Configured Developer ID signing and notarization."
+            else
+              echo "notary_profile=" >> "${GITHUB_OUTPUT}"
+              echo "Configured Developer ID signing (notarization secrets not set)."
+            fi
+          else
+            echo "codesign_identity=-" >> "${GITHUB_OUTPUT}"
+            echo "notary_profile=" >> "${GITHUB_OUTPUT}"
+            echo "No Developer ID secrets set; using ad-hoc signing."
+          fi
+
+      - name: Build ClearSpace.app and ClearSpaceMCP
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          CODESIGN_IDENTITY: ${{ steps.signing.outputs.codesign_identity }}
+          NOTARY_PROFILE: ${{ steps.signing.outputs.notary_profile }}
+        run: bash scripts/build_app.sh
+
+      - name: Verify packaged artifacts & signature
+        run: |
+          codesign -dvvv build/ClearSpace.app
+          file build/ClearSpace.app/Contents/MacOS/ClearSpaceApp build/ClearSpaceMCP build/ClearSpace.app/Contents/Resources/AppIcon.icns
+
+      - name: Run MCP stdio integration tests
+        run: python3 -m unittest tests/test_mcp_server.py -v
+
+      - name: Package release archives & SHA-256 checksums
+        id: pkg
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist
+          APP_ARCHIVE="dist/ClearSpace-${RELEASE_VERSION}-macos-arm64.zip"
+          MCP_ARCHIVE="dist/ClearSpaceMCP-${RELEASE_VERSION}-macos-arm64.tar.gz"
+
+          ditto -c -k --keepParent build/ClearSpace.app "${APP_ARCHIVE}"
+          tar -czf "${MCP_ARCHIVE}" -C build ClearSpaceMCP
+          (cd dist && shasum -a 256 "$(basename "${APP_ARCHIVE}")" "$(basename "${MCP_ARCHIVE}")" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+          APP_SHA="$(shasum -a 256 "${APP_ARCHIVE}" | awk '{print $1}')"
+          MCP_SHA="$(shasum -a 256 "${MCP_ARCHIVE}" | awk '{print $1}')"
+          echo "app_archive=${APP_ARCHIVE}" >> "${GITHUB_OUTPUT}"
+          echo "mcp_archive=${MCP_ARCHIVE}" >> "${GITHUB_OUTPUT}"
+          echo "app_sha=${APP_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "mcp_sha=${MCP_SHA}" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          APP_ARCHIVE: ${{ steps.pkg.outputs.app_archive }}
+          MCP_ARCHIVE: ${{ steps.pkg.outputs.mcp_archive }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${APP_ARCHIVE}" "${MCP_ARCHIVE}" dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "${TAG}" "${APP_ARCHIVE}" "${MCP_ARCHIVE}" dist/SHA256SUMS.txt \
+              --title "ClearSpace ${TAG}" \
+              --generate-notes
+          fi
+
+      - name: Update Homebrew Tap (optional)
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_REPO: masitild/homebrew-tap
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          APP_SHA: ${{ steps.pkg.outputs.app_sha }}
+          MCP_SHA: ${{ steps.pkg.outputs.mcp_sha }}
+        run: |
+          if [[ -z "${HOMEBREW_TAP_TOKEN}" ]]; then
+            echo "HOMEBREW_TAP_TOKEN secret not set; skipping Homebrew tap update."
+            exit 0
+          fi
+          TAP_DIR="${RUNNER_TEMP}/homebrew-tap"
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${TAP_REPO}.git" "${TAP_DIR}"
+          mkdir -p "${TAP_DIR}/Casks" "${TAP_DIR}/Formula"
+
+          cp packaging/homebrew/Casks/clearspace.rb "${TAP_DIR}/Casks/clearspace.rb"
+          cp packaging/homebrew/Formula/clearspace.rb "${TAP_DIR}/Formula/clearspace.rb"
+
+          RELEASE_VERSION="${RELEASE_VERSION}" APP_SHA="${APP_SHA}" MCP_SHA="${MCP_SHA}" TAP_DIR="${TAP_DIR}" python3 - << 'PY'
+          import os, re
+          from pathlib import Path
+
+          ver = os.environ["RELEASE_VERSION"]
+          app_sha = os.environ["APP_SHA"]
+          mcp_sha = os.environ["MCP_SHA"]
+          tap = Path(os.environ["TAP_DIR"])
+
+          cask_path = tap / "Casks" / "clearspace.rb"
+          cask = cask_path.read_text(encoding="utf-8")
+          cask = re.sub(r'version\s+"[^"]+"', f'version "{ver}"', cask)
+          cask = re.sub(r'sha256\s+(?::no_check|"[^"]+")', f'sha256 "{app_sha}"', cask)
+          cask_path.write_text(cask, encoding="utf-8")
+
+          formula_path = tap / "Formula" / "clearspace.rb"
+          formula = formula_path.read_text(encoding="utf-8")
+          formula = re.sub(r'version\s+"[^"]+"', f'version "{ver}"', formula)
+          formula = re.sub(
+              r'ClearSpaceMCP-[0-9.]+-macos-arm64\.tar\.gz',
+              f'ClearSpaceMCP-{ver}-macos-arm64.tar.gz',
+              formula,
+          )
+          formula = re.sub(
+              r'releases/download/v[0-9.]+/',
+              f'releases/download/v{ver}/',
+              formula,
+          )
+          if re.search(r'#?\s*sha256\s+"[^"]+"', formula):
+              formula = re.sub(r'#?\s*sha256\s+"[^"]+"', f'sha256 "{mcp_sha}"', formula, count=1)
+          else:
+              formula = formula.replace(
+                  f'version "{ver}"',
+                  f'version "{ver}"\n  sha256 "{mcp_sha}"',
+                  1,
+              )
+          formula_path.write_text(formula, encoding="utf-8")
+          PY
+
+          ruby -c "${TAP_DIR}/Casks/clearspace.rb"
+          ruby -c "${TAP_DIR}/Formula/clearspace.rb"
+
+          cd "${TAP_DIR}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/clearspace.rb Formula/clearspace.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: bump ClearSpace to v${RELEASE_VERSION}"
+            git push origin HEAD
+          fi

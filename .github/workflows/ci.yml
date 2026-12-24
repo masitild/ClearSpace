@@ -29,13 +29,20 @@ jobs:
       - name: Build ClearSpace.app, AppIcon.icns, and ClearSpaceMCP
         run: bash scripts/build_app.sh
 
-      - name: Verify packaged artifacts
+      - name: Verify packaged artifacts & signature
         run: |
           test -f build/ClearSpace.app/Contents/MacOS/ClearSpaceApp
           test -f build/ClearSpace.app/Contents/Resources/AppIcon.icns
           test -f build/ClearSpace.app/Contents/Info.plist
           test -f build/ClearSpaceMCP
+          codesign -dvvv build/ClearSpace.app
           file build/ClearSpace.app/Contents/MacOS/ClearSpaceApp build/ClearSpaceMCP build/ClearSpace.app/Contents/Resources/AppIcon.icns
+
+      - name: Validate workflow YAML & Homebrew templates
+        run: |
+          ruby -c packaging/homebrew/Casks/clearspace.rb
+          ruby -c packaging/homebrew/Formula/clearspace.rb
+          ruby -ryaml -e "YAML.load_file('.github/workflows/ci.yml'); YAML.load_file('.github/workflows/release.yml'); puts 'YAML OK'"
 
       - name: Run MCP stdio integration tests
         run: python3 -m unittest tests/test_mcp_server.py -v

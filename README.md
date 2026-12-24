@@ -25,7 +25,7 @@
 - **Sortable File List**: Hierarchy (**Current Folder**) or flat recursive (**All Matching Files**) views with proportional size bars, `Reveal in Finder`, and `Copy Path`.
 - **Not Needed / Useless Files Explorer**: Informed by open-source macOS cleanup categories (`mac-cleanup-py`, `Mole`), grouping caches, developer build artifacts (`DerivedData`, `node_modules`, `__pycache__`, Gradle/Simulator caches), logs/crash reports, installers (`.dmg`, `.pkg`, `.iso`, `.xip`), Trash, and temp/metadata clutter (`.DS_Store`, `._*`, `.tmp`, `.bak`, `.part`) without double-counting.
 - **Duplicate File Detection (Exact SHA-256)**: 3-stage read-only detector (exact size + hardlink inode deduplication → partial head/tail hash → full streaming `CryptoKit.SHA256`) available in both the GUI **Duplicates** tab (`⌘5`) and MCP (`find_duplicate_files`).
-- **Persistent Scan Snapshots**: Compressed LZFSE snapshots stored under `~/Library/Application Support/ClearSpace/snapshots/` shared between `ClearSpaceApp` and `ClearSpaceMCP`, so reopening the app or querying an LLM loads instantly without rescanning.
+- **Persistent Scan Snapshots**: Compressed LZFSE snapshots stored under `~/Library/Application Support/ClearSpace/snapshots/` (keyed by folder, depth, and cloud setting) so reopening the app loads instantly off the main thread. `ClearSpaceMCP` uses its own isolated `mcp-snapshots/` store by default with configurable freshness expiry; set `CLEARSPACE_MCP_SHARE_APP_SNAPSHOTS=1` to opt into sharing GUI app snapshots.
 - **Hotspots First (`⌘⇧H`) & Pre-Scan Access Check (`⌘⇧P`)**: Instantly scan the folders where big unneeded files usually hide (`Downloads`, `~/Library/Caches`, Xcode `DerivedData`/`Archives`, Simulator caches, `~/.cache`, `~/.npm/_cacache`, `~/Library/Logs`, Crash Reports, Trash, iOS backups) and pre-approve macOS folder permissions in one sheet before scanning.
 - **Quick Scan (`⌘⇧Q`) & Scan All (`⌘⇧A`)**: Choose **Quick Scan** for a fast upper-folder overview (2–4 levels deep, with exact subtree sizes summed rapidly via POSIX) or **Scan All** for a full deep scan + snapshot + duplicate detection.
 - **Exclude Cloud Drives (On by Default)**: Automatically skips cloud-sync folders (iCloud Drive / `Mobile Documents`, `CloudStorage`, Google Drive, OneDrive, Dropbox, Box, MEGA, Nextcloud, etc.) and un-downloaded iCloud placeholders, with a toggle right in the sidebar, welcome screen, and MCP tools (`exclude_cloud_drives`).
@@ -64,6 +64,16 @@ open build/ClearSpace.app
 
 You can also drag `build/ClearSpace.app` into `/Applications` or your Dock to launch it anytime from its icon.
 
+### Homebrew Tap (Once Published)
+
+See [packaging/homebrew/README.md](packaging/homebrew/README.md) and [docs/RELEASING_AND_HOMEBREW.md](docs/RELEASING_AND_HOMEBREW.md) for setup details:
+
+```bash
+brew tap masitild/tap
+brew install --cask clearspace   # GUI app (ClearSpace.app)
+brew install clearspace          # Read-only MCP server (clearspace-mcp)
+```
+
 ### 3. Connect an LLM via MCP (Optional)
 
 Copy [mcp/mcp_config.example.json](mcp/mcp_config.example.json) (replacing `/path/to/ClearSpace` with your checkout path) into `~/.gemini/config/mcp_config.json` or Claude Desktop's config — see [docs/MCP_AND_AGENTS.md](docs/MCP_AND_AGENTS.md) for the full tool reference and example queries.
@@ -87,6 +97,7 @@ make test
 | `⌘R` | Rescan Current Location |
 | `⌘1` – `⌘5` | Switch view (`Treemap`, `Breakdown`, `Files`, `Not Needed`, `Duplicates`) |
 | `⌘↑` | Go Up One Folder |
+| `⌘⌥R` | Reveal Selected Item in Finder |
 | `⌘⌥I` | Toggle Inspector Sidebar |
 | `⌘⇧P` | Check Folder Access & Permissions |
 | `⌘⇧S` | Show Safety Policy & Hooks |
@@ -96,6 +107,7 @@ make test
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Module layout, APFS accuracy, snapshots, duplicate detection, and CLT test runner design
 - [docs/SAFETY.md](docs/SAFETY.md) — Defense-in-depth deletion safety hooks, protected paths, and static audit contract
 - [docs/MCP_AND_AGENTS.md](docs/MCP_AND_AGENTS.md) — Connecting `ClearSpaceMCP` to Antigravity or Claude Desktop, tool reference, and example queries
+- [docs/RELEASING_AND_HOMEBREW.md](docs/RELEASING_AND_HOMEBREW.md) — Release checklist, optional Developer ID signing/notarization, and Homebrew tap automation
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Development setup and PR checklist
 - [SECURITY.md](SECURITY.md) — Threat model, least-privilege permissions, and vulnerability reporting
 - [CHANGELOG.md](CHANGELOG.md) — Version history
@@ -103,7 +115,8 @@ make test
 ## Roadmap
 
 - **Completed (Phase 2)**: Opt-in session-only **Cleanup Mode (Move to Trash)** gated by `SafetyGuard` + `SafeTrashExecutor`, with explicit **`WILL DELETE / WILL MOVE TO TRASH`** confirmation modal listing exact paths, item count, and total size.
-- **Next**: Optional GitHub Release automation & Homebrew Tap distribution.
+- **Completed (Release Automation)**: GitHub Release workflow (`.github/workflows/release.yml`) with optional Developer ID signing/notarization, plus Homebrew Cask/Formula tap templates (`packaging/homebrew/`).
+- **Next**: Tag `v0.4.1`, create `masitild/homebrew-tap`, and optionally configure Apple Developer ID signing secrets.
 
 ## License
 

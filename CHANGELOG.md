@@ -4,6 +4,14 @@ All notable changes to ClearSpace are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **GitHub Release Workflow & Homebrew Tap Templates**:
+  - Added [.github/workflows/release.yml](.github/workflows/release.yml) triggered by `v*` tags and `workflow_dispatch` (verifies `VERSION` match, runs full Swift/Python tests, supports optional Apple Developer ID signing & notarization secrets, packages `ClearSpace-<ver>-macos-arm64.zip`, `ClearSpaceMCP-<ver>-macos-arm64.tar.gz`, and `SHA256SUMS.txt`, publishes GitHub Releases, and optionally updates `masitild/homebrew-tap`).
+  - Added Homebrew templates in `packaging/homebrew/` (`Casks/clearspace.rb`, `Formula/clearspace.rb`, `README.md`) and release guide [docs/RELEASING_AND_HOMEBREW.md](docs/RELEASING_AND_HOMEBREW.md).
+  - Updated `.github/workflows/ci.yml` to verify `codesign`, workflow YAML, and Homebrew Ruby syntax.
+
 ## [0.4.1] - 2026-12-24
 
 ### Fixed
