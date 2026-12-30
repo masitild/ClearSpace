@@ -93,6 +93,28 @@ enum JunkClassificationTests {
                 sizeBytes: 10_000
             )
             runner.expectEqual(safeLog?.safety, .highConfidenceSafe)
+
+            let trashedApp = JunkClassifier.classify(
+                url: URL(fileURLWithPath: "/Users/testuser/.Trash/OldApp.app"),
+                isDirectory: true,
+                sizeBytes: 50_000_000
+            )
+            runner.expectEqual(trashedApp?.category, .trash)
+
+            let containerCache = JunkClassifier.classify(
+                url: URL(fileURLWithPath: "/Users/testuser/Library/Containers/com.vendor.app/Data/Library/Caches/data.bin"),
+                isDirectory: false,
+                sizeBytes: 10_000
+            )
+            runner.expectEqual(containerCache?.category, .appCaches)
+            runner.expectEqual(containerCache?.safety, .highConfidenceSafe)
+
+            let nestedNM = JunkClassifier.classify(
+                url: URL(fileURLWithPath: "/Users/testuser/Projects/web/node_modules/pkg/index.js"),
+                isDirectory: false,
+                sizeBytes: 4_096
+            )
+            runner.expectEqual(nestedNM?.category, .developerArtifacts)
         }
     }
 }

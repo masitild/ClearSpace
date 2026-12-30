@@ -56,6 +56,46 @@ enum NodeFilterEngineTests {
             let exts = NodeFilterEngine.extensionBreakdown(for: root)
             runner.expectEqual(exts.first?.fileExtension, "mp4")
         }
+
+        await runner.test("NodeFilterEngine: includes Quick Scan shallow summaries in breakdowns and flat filtering") {
+            let shallow = DiskNode(
+                name: "DeepSummary",
+                url: URL(fileURLWithPath: "/Users/me/DeepSummary"),
+                isDirectory: true,
+                allocatedSize: 500_000_000,
+                fileCount: 42,
+                category: .other,
+                isShallowSummary: true,
+                children: []
+            )
+            let video = DiskNode(
+                name: "clip.mp4",
+                url: URL(fileURLWithPath: "/Users/me/clip.mp4"),
+                isDirectory: false,
+                allocatedSize: 500_000_000,
+                fileCount: 1,
+                fileExtension: "mp4",
+                category: .videos
+            )
+            let root = DiskNode(
+                name: "me",
+                url: URL(fileURLWithPath: "/Users/me"),
+                isDirectory: true,
+                allocatedSize: 1_000_000_000,
+                fileCount: 43,
+                children: [video, shallow]
+            )
+            let cats = NodeFilterEngine.categoryBreakdown(for: root)
+            runner.expectEqual(cats.reduce(0) { $0 + $1.totalBytes }, 1_000_000_000)
+            let exts = NodeFilterEngine.extensionBreakdown(for: root)
+            runner.expect(abs((exts.first?.percentage ?? 0) - 50.0) < 0.01, "Extension share must use full total including shallow summary")
+            let flat = NodeFilterEngine.filteredItems(
+                root: root,
+                currentFolder: root,
+                criteria: FilterCriteria(searchQuery: "DeepSummary", scope: .allMatchingFiles)
+            )
+            runner.expectEqual(flat.items.map(\.name), ["DeepSummary"])
+        }
     }
 
     private static func buildSampleTree() -> DiskNode {

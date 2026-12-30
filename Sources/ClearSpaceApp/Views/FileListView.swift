@@ -54,12 +54,13 @@ struct FileListView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                let maxSize = maxDisplayedSize
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(viewModel.displayedNodes) { node in
                             FileListRow(
                                 node: node,
-                                maxSize: maxDisplayedSize,
+                                maxSize: maxSize,
                                 folderSize: viewModel.currentFolderBytes,
                                 isSelected: viewModel.selectedNode?.id == node.id,
                                 showPath: viewModel.criteria.scope == .allMatchingFiles
@@ -92,7 +93,14 @@ struct FileListView: View {
                             }
                             .accessibilityElement(children: .combine)
                             .accessibilityLabel("\(node.name), \(node.formattedSize), \(node.category.displayName)\(node.junkClassification != nil ? ", potentially unneeded" : "")")
-                            .accessibilityAddTraits(viewModel.selectedNode?.id == node.id ? [.isSelected] : [])
+                            .accessibilityAddTraits(viewModel.selectedNode?.id == node.id ? [.isButton, .isSelected] : [.isButton])
+                            .accessibilityAction {
+                                if node.isDirectory {
+                                    viewModel.navigateInto(node)
+                                } else {
+                                    viewModel.selectedNode = node
+                                }
+                            }
                             .accessibilityAction(named: "Reveal in Finder") {
                                 viewModel.revealInFinder(node)
                             }

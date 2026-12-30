@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-30
+
+### Fixed
+- **Safety, Trash & TOCTOU Hardening**:
+  - Reordered `SafeTrashExecutor` Gatekeepers 1–3 ahead of `.authorizedMoveToTrash` audit logging, hardened kept-copy verification with `lstat` (`S_IFREG`), canonical lowercase APFS paths, `fileResourceIdentifierKey`, and ancestor-directory blocking, and added per-item TOCTOU re-checks (`mode`, `isProtectedPath`, `firstCloudItem`) right before `trashItem`.
+  - Hardened `SafetyGuard` with `EINTR`-safe `flock`, canonical APFS lowercase + symlink-resolved path checks, `/Volumes` and ancestor-of-protected-path blocking, `.agents` directory protection, word/digit-bounded `ExplicitDisclosureHook` checks, and `O_NOFOLLOW` + `fsync` audit persistence.
+  - Added `SF_DATALESS` (`isDatalessFile`) and symlink-resolved FileProvider/classic cloud-root detection (`isInsideCloudDrive`) in `CloudDriveClassifier`.
+- **Core Scanner, Duplicates, Snapshots & Layout**:
+  - Resolved symlinks on `DiskScanner` `rootURL`, applied `skippedRootSubpaths` unconditionally (preventing `/System` scans from traversing `/System/Volumes/Data`), skipped `SF_DATALESS` in POSIX Quick Scan summaries when `excludeCloudDrives` is enabled, and summed subtree `reclaimableSize` without double-counting.
+  - Improved `DuplicateDetector` error resilience in `fullSHA256`, symlink skipping in partial hashing, and `verifyKeptCopy` `lstat`/Trash checks.
+  - Evaluated `.trash` before package exclusion in `JunkClassifier` (so `~/.Trash/OldApp.app` is classified as Trash), broadened reverse-DNS cache/log container recognition, and added descendant rules for `node_modules` and Python caches.
+  - Accounted for Quick Scan shallow directories in `NodeFilterEngine`, guarded non-finite/overflowing inputs in `TreemapLayout`, preserved fractional-second ISO-8601 timestamps and corrupt-index resilience in `ScanSnapshotStore`, and used POSIX `realpath` + `stat` in `FinderRevealPlanner`.
+- **SwiftUI App, Concurrency & Accessibility**:
+  - Rebound Quick Scan from `⌘⇧Q` (macOS Log Out conflict) to `⌘⇧K`, unified sheets via `ActiveSheet`, added cancellable `trashPreflightTask` + batch ID verification, debounced async `NodeFilterEngine` filtering, off-main-thread audit log loading, `LazyVStack` lists, `TreemapView` sub-expression extraction and VoiceOver default actions, and surviving-peer `DuplicateKeepConstraint` on per-file duplicate Trash actions.
+- **MCP Server, Agent Hook & CI/Release Verification**:
+  - Hardened `ClearSpaceMCP` with `SIGPIPE` handling, strict JSON-RPC 2.0 `-32700` vs `-32600` envelope validation, `Int(exactly:)` integer parsing, read-only app snapshot sharing, strict enum/range tool argument validation, bounded LRU scan cache, and protocol version negotiation.
+  - Hardened `.agents/hooks/deletion_guard.py` against multi-flag `bash -e -c`, `xargs -I{}`, `/sbin`/`/usr/sbin` paths, and permanent deletion APIs across all of `Sources/`, while removing false positives on `git commit -m "clean..."` and running `tests/test_deletion_guard.py`.
+  - Updated `scripts/build_app.sh`, `.github/workflows/ci.yml`, and `.github/workflows/release.yml` to sign and strictly verify (`codesign --verify --strict`) both `ClearSpace.app` and `ClearSpaceMCP`, check `notarytool` JSON `"Accepted"` status, and handle pre-release tags cleanly.
+
 ### Added
 - **GitHub Release Workflow & Homebrew Tap Templates**:
   - Added [.github/workflows/release.yml](.github/workflows/release.yml) triggered by `v*` tags and `workflow_dispatch` (verifies `VERSION` match, runs full Swift/Python tests, supports optional Apple Developer ID signing & notarization secrets, packages `ClearSpace-<ver>-macos-arm64.zip`, `ClearSpaceMCP-<ver>-macos-arm64.tar.gz`, and `SHA256SUMS.txt`, publishes GitHub Releases, and optionally updates `masitild/homebrew-tap`).

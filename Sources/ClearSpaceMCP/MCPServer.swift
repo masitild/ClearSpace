@@ -20,28 +20,37 @@ actor MCPServer {
     private let duplicateDetector = DuplicateDetector()
     private let safetyGuard = SafetyGuard(auditLogURL: SafetyGuard.defaultAuditLogURL())
     private let snapshotStore: ScanSnapshotStore
+    private let appSnapshotStore: ScanSnapshotStore?
     private let sharesAppSnapshots: Bool
     private let defaultMaxSnapshotAgeSeconds: TimeInterval
+    private let maxCacheEntries = 8
     private var scanCache: [String: (result: ScanResult, capturedAt: Date)] = [:]
+    private var scanCacheOrder: [String] = []
 
     private let serverName = "clearspace-mcp"
     private let serverVersion = ClearSpaceVersion.current
     private let defaultProtocolVersion = "2024-11-05"
+    private let supportedProtocolVersions: Set<String> = ["2024-11-05"]
 
     init() {
         let env = ProcessInfo.processInfo.environment
         if let customDir = env["CLEARSPACE_SNAPSHOT_DIR"], !customDir.isEmpty {
             let expanded = (customDir as NSString).expandingTildeInPath
             self.snapshotStore = ScanSnapshotStore(directoryURL: URL(fileURLWithPath: expanded))
+            self.appSnapshotStore = nil
             self.sharesAppSnapshots = false
-        } else if let shareFlag = env["CLEARSPACE_MCP_SHARE_APP_SNAPSHOTS"],
-                  ["1", "true", "yes"].contains(shareFlag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-        {
-            self.snapshotStore = ScanSnapshotStore(directoryURL: ScanSnapshotStore.defaultDirectoryURL())
-            self.sharesAppSnapshots = true
         } else {
+            // MCP writes ALWAYS stay isolated in mcp-snapshots/; opt-in app sharing is read-only.
             self.snapshotStore = ScanSnapshotStore(directoryURL: ScanSnapshotStore.defaultMCPDirectoryURL())
-            self.sharesAppSnapshots = false
+            if let shareFlag = env["CLEARSPACE_MCP_SHARE_APP_SNAPSHOTS"],
+               ["1", "true", "yes"].contains(shareFlag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            {
+                self.appSnapshotStore = ScanSnapshotStore(directoryURL: ScanSnapshotStore.defaultDirectoryURL())
+                self.sharesAppSnapshots = true
+            } else {
+                self.appSnapshotStore = nil
+                self.sharesAppSnapshots = false
+            }
         }
 
         if let rawAge = env["CLEARSPACE_MCP_MAX_SNAPSHOT_AGE_SECONDS"],
@@ -61,9 +70,12 @@ actor MCPServer {
 
         switch request.method {
         case "initialize":
-            let clientVersion = request.params?["protocolVersion"]?.stringValue ?? defaultProtocolVersion
+            let requested = request.params?["protocolVersion"]?.stringValue
+            let negotiated = (requested != nil && supportedProtocolVersions.contains(requested!))
+                ? requested!
+                : defaultProtocolVersion
             let result: JSONValue = .object([
-                "protocolVersion": .string(clientVersion),
+                "protocolVersion": .string(negotiated),
                 "capabilities": .object([
                     "tools": .object([:]),
                     "resources": .object([:]),
@@ -130,7 +142,11 @@ actor MCPServer {
         let payload: JSONValue
         switch uri {
         case "clearspace://volume/status":
-            payload = volumeStatusJSON(path: "/")
+            do {
+                payload = try volumeStatusJSON(path: "/")
+            } catch {
+                return .failure(id: id, code: -32603, message: "Failed to read volume status: \(error.localizedDescription)")
+            }
         case "clearspace://safety/policy":
             payload = safetyStatusJSON(checkPath: nil)
         default:
@@ -247,18 +263,30 @@ actor MCPServer {
                     "type": .string("object"),
                     "properties": .object([
                         "path": .object(["type": .string("string"), "description": .string("Directory path (default: '~').")]),
-                        "category": .object(["type": .string("string"), "description": .string("Optional FileCategory filter (applications, videos, images, audio, documents, archives, codeAndDev, installers, cachesAndLogs, other).")]),
+                        "category": .object([
+                            "type": .string("string"),
+                            "enum": .array(FileCategory.allCases.map { .string($0.rawValue) }),
+                            "description": .string("Optional FileCategory filter."),
+                        ]),
                         "min_size_mb": .object(["type": .string("number"), "description": .string("Minimum item size in MB.")]),
-                        "max_size_mb": .object(["type": .string("number"), "description": .string("Maximum item size in MB.")]),
+                        "max_size_mb": .object(["type": .string("number"), "description": .string("Maximum item size in MB (> 0).")]),
                         "extensions": .object([
                             "type": .string("array"),
                             "items": .object(["type": .string("string")]),
                             "description": .string("Optional file extensions to include (e.g. ['dmg', 'mp4', 'zip'])."),
                         ]),
                         "only_not_needed": .object(["type": .string("boolean"), "description": .string("If true, only include items classified as potentially unnecessary.")]),
-                        "junk_category": .object(["type": .string("string"), "description": .string("Optional JunkCategory filter (appCaches, developerArtifacts, logsAndDiagnostics, installersAndDiskImages, trash, tempAndMetadata).")]),
+                        "junk_category": .object([
+                            "type": .string("string"),
+                            "enum": .array(JunkCategory.allCases.map { .string($0.rawValue) }),
+                            "description": .string("Optional JunkCategory filter."),
+                        ]),
                         "search": .object(["type": .string("string"), "description": .string("Optional case-insensitive filename or path substring.")]),
-                        "scope": .object(["type": .string("string"), "description": .string("'current_folder' or 'all_matching_files' (default: 'all_matching_files').")]),
+                        "scope": .object([
+                            "type": .string("string"),
+                            "enum": .array([.string("current_folder"), .string("all_matching_files")]),
+                            "description": .string("'current_folder' or 'all_matching_files' (default: 'all_matching_files')."),
+                        ]),
                         "limit": .object(["type": .string("integer"), "description": .string("Maximum items to return (default: 25, max: 200).")]),
                         "exclude_cloud_drives": .object(["type": .string("boolean"), "description": .string("Skip cloud-sync folders (default: true).")]),
                         "max_age_seconds": .object(["type": .string("number"), "description": .string("Maximum snapshot age in seconds before rescanning (default: 3600).")]),
@@ -274,7 +302,11 @@ actor MCPServer {
                     "type": .string("object"),
                     "properties": .object([
                         "path": .object(["type": .string("string"), "description": .string("Directory path (default: '~').")]),
-                        "junk_category": .object(["type": .string("string"), "description": .string("Optional single JunkCategory to focus on.")]),
+                        "junk_category": .object([
+                            "type": .string("string"),
+                            "enum": .array(JunkCategory.allCases.map { .string($0.rawValue) }),
+                            "description": .string("Optional single JunkCategory to focus on."),
+                        ]),
                         "items_per_group": .object(["type": .string("integer"), "description": .string("Max items returned per category (default: 15, max: 100).")]),
                         "exclude_cloud_drives": .object(["type": .string("boolean"), "description": .string("Skip cloud-sync folders (default: true).")]),
                         "max_age_seconds": .object(["type": .string("number"), "description": .string("Maximum snapshot age in seconds before rescanning (default: 3600).")]),
@@ -333,23 +365,31 @@ actor MCPServer {
         guard let name = params?["name"]?.stringValue else {
             return .failure(id: id, code: -32602, message: "Missing required parameter: name")
         }
-        let args = params?["arguments"] ?? .object([:])
+        let args: JSONValue
+        if let rawArgs = params?["arguments"], rawArgs != .null {
+            guard case .object = rawArgs else {
+                return .failure(id: id, code: -32602, message: "Invalid 'arguments': expected a JSON object")
+            }
+            args = rawArgs
+        } else {
+            args = .object([:])
+        }
 
         do {
             let result: JSONValue
             switch name {
             case "get_volume_status":
-                let path = args["path"]?.stringValue ?? "/"
-                result = MCPResponseBuilder.toolJSONResult(volumeStatusJSON(path: path))
+                let path = try parseOptionalString(args, key: "path") ?? "/"
+                result = MCPResponseBuilder.toolJSONResult(try volumeStatusJSON(path: path))
 
             case "get_safety_status":
-                let checkPath = args["check_path"]?.stringValue
+                let checkPath = try parseOptionalString(args, key: "check_path")
                 result = MCPResponseBuilder.toolJSONResult(safetyStatusJSON(checkPath: checkPath))
 
             case "scan_hotspots":
-                let rawHome = args["home_directory"]?.stringValue ?? "~"
+                let rawHome = try parseOptionalString(args, key: "home_directory") ?? "~"
                 let homePath = resolveURL(rawHome).path
-                let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
+                let excludeCloud = try parseOptionalBool(args, key: "exclude_cloud_drives") ?? true
                 let limit = try parseBoundedInt(args, key: "top_items_limit", defaultValue: 15, minValue: 1, maxValue: 50)
                 let options = ScanOptions(excludeCloudDrives: excludeCloud, maxDepth: nil)
                 let scan = try await scanner.scanHotspots(homeDirectory: homePath, options: options)
@@ -358,10 +398,10 @@ actor MCPServer {
                 )
 
             case "scan_directory":
-                let rawPath = args["path"]?.stringValue ?? "~"
-                let force = args["force_rescan"]?.boolValue ?? false
+                let rawPath = try parseOptionalString(args, key: "path") ?? "~"
+                let force = try parseOptionalBool(args, key: "force_rescan") ?? false
                 let limit = try parseBoundedInt(args, key: "top_items_limit", defaultValue: 15, minValue: 1, maxValue: 100)
-                let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
+                let excludeCloud = try parseOptionalBool(args, key: "exclude_cloud_drives") ?? true
                 let maxDepth = try parseOptionalBoundedInt(args, key: "max_depth", minValue: 1, maxValue: 64)
                 let maxAge = try parseOptionalBoundedDouble(args, key: "max_age_seconds", minValue: 0, maxValue: 31_536_000) ?? defaultMaxSnapshotAgeSeconds
                 let loaded = try await getOrScan(
@@ -376,9 +416,9 @@ actor MCPServer {
                 )
 
             case "list_largest_items":
-                let rawPath = args["path"]?.stringValue ?? "~"
-                let force = args["force_rescan"]?.boolValue ?? false
-                let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
+                let rawPath = try parseOptionalString(args, key: "path") ?? "~"
+                let force = try parseOptionalBool(args, key: "force_rescan") ?? false
+                let excludeCloud = try parseOptionalBool(args, key: "exclude_cloud_drives") ?? true
                 let maxAge = try parseOptionalBoundedDouble(args, key: "max_age_seconds", minValue: 0, maxValue: 31_536_000) ?? defaultMaxSnapshotAgeSeconds
                 let loaded = try await getOrScan(
                     path: rawPath,
@@ -397,11 +437,22 @@ actor MCPServer {
                 )
 
             case "find_not_needed_files":
-                let rawPath = args["path"]?.stringValue ?? "~"
-                let force = args["force_rescan"]?.boolValue ?? false
-                let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
+                let rawPath = try parseOptionalString(args, key: "path") ?? "~"
+                let force = try parseOptionalBool(args, key: "force_rescan") ?? false
+                let excludeCloud = try parseOptionalBool(args, key: "exclude_cloud_drives") ?? true
                 let perGroup = try parseBoundedInt(args, key: "items_per_group", defaultValue: 15, minValue: 1, maxValue: 100)
-                let filterCat = args["junk_category"]?.stringValue.flatMap { JunkCategory(rawValue: $0) }
+                let filterCat: JunkCategory?
+                if let rawCat = try parseOptionalString(args, key: "junk_category") {
+                    guard let cat = JunkCategory(rawValue: rawCat) else {
+                        throw MCPValidationError.invalidParameter(
+                            "junk_category",
+                            "Unknown category '\(rawCat)'. Expected one of: \(JunkCategory.allCases.map(\.rawValue).joined(separator: ", "))."
+                        )
+                    }
+                    filterCat = cat
+                } else {
+                    filterCat = nil
+                }
                 let maxAge = try parseOptionalBoundedDouble(args, key: "max_age_seconds", minValue: 0, maxValue: 31_536_000) ?? defaultMaxSnapshotAgeSeconds
                 let loaded = try await getOrScan(
                     path: rawPath,
@@ -421,9 +472,9 @@ actor MCPServer {
                 )
 
             case "get_space_breakdown":
-                let rawPath = args["path"]?.stringValue ?? "~"
-                let force = args["force_rescan"]?.boolValue ?? false
-                let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
+                let rawPath = try parseOptionalString(args, key: "path") ?? "~"
+                let force = try parseOptionalBool(args, key: "force_rescan") ?? false
+                let excludeCloud = try parseOptionalBool(args, key: "exclude_cloud_drives") ?? true
                 let extLimit = try parseBoundedInt(args, key: "extensions_limit", defaultValue: 20, minValue: 1, maxValue: 100)
                 let maxAge = try parseOptionalBoundedDouble(args, key: "max_age_seconds", minValue: 0, maxValue: 31_536_000) ?? defaultMaxSnapshotAgeSeconds
                 let loaded = try await getOrScan(
@@ -446,15 +497,15 @@ actor MCPServer {
                 result = MCPResponseBuilder.toolJSONResult(snapshotsListJSON())
 
             case "find_duplicate_files":
-                let rawPath = args["path"]?.stringValue ?? "~"
-                let force = args["force_rescan"]?.boolValue ?? false
-                let excludeCloud = args["exclude_cloud_drives"]?.boolValue ?? true
+                let rawPath = try parseOptionalString(args, key: "path") ?? "~"
+                let force = try parseOptionalBool(args, key: "force_rescan") ?? false
+                let excludeCloud = try parseOptionalBool(args, key: "exclude_cloud_drives") ?? true
                 let minKB = try parseBoundedInt(args, key: "min_size_kb", defaultValue: 100, minValue: 1, maxValue: 1_000_000_000)
                 let (minBytes, overflow) = Int64(minKB).multipliedReportingOverflow(by: 1_000)
                 if overflow {
                     throw MCPValidationError.invalidParameter("min_size_kb", "Value overflows byte range.")
                 }
-                let skipPackages = args["skip_inside_packages"]?.boolValue ?? true
+                let skipPackages = try parseOptionalBool(args, key: "skip_inside_packages") ?? true
                 let limit = try parseBoundedInt(args, key: "limit", defaultValue: 25, minValue: 1, maxValue: 200)
                 let maxAge = try parseOptionalBoundedDouble(args, key: "max_age_seconds", minValue: 0, maxValue: 31_536_000) ?? defaultMaxSnapshotAgeSeconds
                 let loaded = try await getOrScan(
@@ -480,7 +531,7 @@ actor MCPServer {
                 )
 
             default:
-                result = MCPResponseBuilder.toolErrorResult("Unknown tool: \(name)")
+                return .failure(id: id, code: -32602, message: "Unknown tool: \(name)")
             }
             return .success(id: id, result: result)
         } catch {
@@ -550,6 +601,48 @@ actor MCPServer {
         return parsed
     }
 
+    private func parseOptionalString(_ args: JSONValue, key: String) throws -> String? {
+        guard let raw = args[key], raw != .null else { return nil }
+        guard let value = raw.stringValue else {
+            throw MCPValidationError.invalidParameter(key, "Expected a string.")
+        }
+        return value
+    }
+
+    private func parseOptionalBool(_ args: JSONValue, key: String) throws -> Bool? {
+        guard let raw = args[key], raw != .null else { return nil }
+        guard let value = raw.boolValue else {
+            throw MCPValidationError.invalidParameter(key, "Expected a boolean.")
+        }
+        return value
+    }
+
+    private func parseOptionalStringArray(_ args: JSONValue, key: String) throws -> [String]? {
+        guard let raw = args[key], raw != .null else { return nil }
+        guard let arr = raw.arrayValue else {
+            throw MCPValidationError.invalidParameter(key, "Expected an array of strings.")
+        }
+        var strings: [String] = []
+        strings.reserveCapacity(arr.count)
+        for item in arr {
+            guard let s = item.stringValue else {
+                throw MCPValidationError.invalidParameter(key, "All elements must be strings.")
+            }
+            strings.append(s)
+        }
+        return strings
+    }
+
+    private func cacheResult(key: String, result: ScanResult, capturedAt: Date) {
+        scanCache[key] = (result, capturedAt)
+        scanCacheOrder.removeAll { $0 == key }
+        scanCacheOrder.append(key)
+        while scanCacheOrder.count > maxCacheEntries {
+            let evicted = scanCacheOrder.removeFirst()
+            scanCache.removeValue(forKey: evicted)
+        }
+    }
+
     private func getOrScan(
         path: String,
         excludeCloudDrives: Bool,
@@ -561,35 +654,82 @@ actor MCPServer {
         let depthKey = maxDepth.map(String.init) ?? "full"
         let cacheKey = "\(url.path)|cloud=\(excludeCloudDrives)|depth=\(depthKey)"
         let now = Date()
-        if !forceRescan,
-           let cached = scanCache[cacheKey],
-           now.timeIntervalSince(cached.capturedAt) <= maxAgeSeconds
-        {
-            return (cached.result, true, cached.capturedAt)
+
+        func isFresh(_ date: Date) -> Bool {
+            let age = now.timeIntervalSince(date)
+            return age >= 0 && age <= maxAgeSeconds
         }
-        if !forceRescan,
-           let stored = try? snapshotStore.loadLatest(
-               for: url,
-               maxDepth: maxDepth,
-               excludedCloudDrives: excludeCloudDrives
-           ),
-           now.timeIntervalSince(stored.metadata.capturedAt) <= maxAgeSeconds
-        {
-            scanCache[cacheKey] = (stored.scanResult, stored.metadata.capturedAt)
-            return (stored.scanResult, true, stored.metadata.capturedAt)
+
+        if !forceRescan && maxAgeSeconds > 0 {
+            let cached = scanCache[cacheKey]
+
+            // Check on-disk stores (MCP store + optional read-only app store) for the newest matching snapshot.
+            let candidateMeta: (store: ScanSnapshotStore, meta: SnapshotMetadata)? = {
+                var best: (ScanSnapshotStore, SnapshotMetadata)?
+                var stores = [snapshotStore]
+                if let appSnapshotStore {
+                    stores.append(appSnapshotStore)
+                }
+                for store in stores {
+                    if let meta = store.listMetadata().first(where: {
+                        $0.rootPath == url.path
+                            && $0.maxDepth == maxDepth
+                            && $0.excludedCloudDrives == excludeCloudDrives
+                    }) {
+                        if let currentBest = best {
+                            if meta.capturedAt > currentBest.1.capturedAt {
+                                best = (store, meta)
+                            }
+                        } else {
+                            best = (store, meta)
+                        }
+                    }
+                }
+                return best
+            }()
+
+            if let cached, isFresh(cached.capturedAt) {
+                if let disk = candidateMeta,
+                   isFresh(disk.meta.capturedAt),
+                   disk.meta.capturedAt > cached.capturedAt,
+                   let stored = try? disk.store.load(metadata: disk.meta)
+                {
+                    cacheResult(key: cacheKey, result: stored.scanResult, capturedAt: stored.metadata.capturedAt)
+                    return (stored.scanResult, true, stored.metadata.capturedAt)
+                }
+                return (cached.result, true, cached.capturedAt)
+            }
+
+            if let disk = candidateMeta,
+               isFresh(disk.meta.capturedAt),
+               let stored = try? disk.store.load(metadata: disk.meta)
+            {
+                cacheResult(key: cacheKey, result: stored.scanResult, capturedAt: stored.metadata.capturedAt)
+                return (stored.scanResult, true, stored.metadata.capturedAt)
+            }
         }
+
         let options = ScanOptions(excludeCloudDrives: excludeCloudDrives, maxDepth: maxDepth)
         let result = try await scanner.scan(rootURL: url, options: options)
         let capturedAt = Date()
-        scanCache[cacheKey] = (result, capturedAt)
+        cacheResult(key: cacheKey, result: result, capturedAt: capturedAt)
+        // Only write to MCP's own isolated snapshotStore — never mutate ClearSpaceApp's snapshot store.
         _ = try? snapshotStore.save(scanResult: result, capturedAt: capturedAt)
         return (result, false, capturedAt)
     }
 
     private func snapshotsListJSON() -> JSONValue {
         let formatter = ISO8601DateFormatter()
-        let items = snapshotStore.listMetadata().map { meta -> JSONValue in
-            .object([
+        var merged = snapshotStore.listMetadata().map { ($0, "mcp") }
+        if let appSnapshotStore {
+            merged.append(contentsOf: appSnapshotStore.listMetadata().map { ($0, "app") })
+        }
+        merged.sort { $0.0.capturedAt > $1.0.capturedAt }
+
+        let items = merged.map { pair -> JSONValue in
+            let meta = pair.0
+            return .object([
+                "source": .string(pair.1),
                 "root_path": .string(meta.rootPath),
                 "root_name": .string(meta.rootName),
                 "captured_at": .string(formatter.string(from: meta.capturedAt)),
@@ -610,9 +750,27 @@ actor MCPServer {
         ])
     }
 
-    private func volumeStatusJSON(path: String) -> JSONValue {
+    private func volumeStatusJSON(path: String) throws -> JSONValue {
         let url = resolveURL(path)
-        let info = VolumeInfo.current(for: url)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw MCPValidationError.invalidParameter("path", "Path does not exist: \(url.path)")
+        }
+        let keys: Set<URLResourceKey> = [
+            .volumeNameKey,
+            .volumeTotalCapacityKey,
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey,
+        ]
+        let values = try url.resourceValues(forKeys: keys)
+        let name = values.volumeName ?? "Macintosh HD"
+        let total = Int64(values.volumeTotalCapacity ?? 0)
+        let available: Int64
+        if let important = values.volumeAvailableCapacityForImportantUsage, important > 0 {
+            available = important
+        } else {
+            available = Int64(values.volumeAvailableCapacity ?? 0)
+        }
+        let info = VolumeInfo(name: name, rootURL: url, totalBytes: total, availableBytes: available)
         return .object([
             "volume_name": .string(info.name),
             "root_path": .string(info.rootURL.path),
@@ -636,7 +794,8 @@ actor MCPServer {
             ])
         }
         let formatter = ISO8601DateFormatter()
-        let auditEntries: [JSONValue] = safetyGuard.auditLog.map { entry in
+        let rawEntries = safetyGuard.auditLog
+        let auditEntries: [JSONValue] = rawEntries.map { entry in
             .object([
                 "timestamp": .string(formatter.string(from: entry.timestamp)),
                 "outcome": .string(entry.outcome.rawValue),
@@ -649,7 +808,7 @@ actor MCPServer {
             "deletion_enabled": .bool(safetyGuard.isDeletionEnabled),
             "read_only": .bool(true),
             "active_hooks": .array(hooks),
-            "audit_log_count": .int(Int64(safetyGuard.auditLog.count)),
+            "audit_log_count": .int(Int64(auditEntries.count)),
             "audit_log": .array(auditEntries),
         ]
         if let checkPath, !checkPath.isEmpty {
@@ -743,29 +902,59 @@ actor MCPServer {
         capturedAt: Date
     ) throws -> JSONValue {
         var criteria = FilterCriteria()
-        criteria.scope = args["scope"]?.stringValue == "current_folder" ? .currentFolder : .allMatchingFiles
-        if let query = args["search"]?.stringValue {
+        if let rawScope = try parseOptionalString(args, key: "scope") {
+            switch rawScope {
+            case "current_folder":
+                criteria.scope = .currentFolder
+            case "all_matching_files":
+                criteria.scope = .allMatchingFiles
+            default:
+                throw MCPValidationError.invalidParameter("scope", "Expected 'current_folder' or 'all_matching_files', got '\(rawScope)'.")
+            }
+        } else {
+            criteria.scope = .allMatchingFiles
+        }
+        if let query = try parseOptionalString(args, key: "search") {
             criteria.searchQuery = query
         }
-        if let catRaw = args["category"]?.stringValue, let cat = FileCategory(rawValue: catRaw) {
+        if let catRaw = try parseOptionalString(args, key: "category") {
+            guard let cat = FileCategory(rawValue: catRaw) else {
+                throw MCPValidationError.invalidParameter(
+                    "category",
+                    "Unknown category '\(catRaw)'. Expected one of: \(FileCategory.allCases.map(\.rawValue).joined(separator: ", "))."
+                )
+            }
             criteria.selectedCategories = [cat]
         }
-        if let minMB = try parseOptionalBoundedDouble(args, key: "min_size_mb", minValue: 0, maxValue: 1_000_000_000), minMB > 0 {
+        let minMB = try parseOptionalBoundedDouble(args, key: "min_size_mb", minValue: 0, maxValue: 1_000_000_000)
+        let maxMB = try parseOptionalBoundedDouble(args, key: "max_size_mb", minValue: 0, maxValue: 1_000_000_000)
+        if let maxMB, maxMB <= 0 {
+            throw MCPValidationError.invalidParameter("max_size_mb", "Expected a positive number greater than 0.")
+        }
+        if let minMB, let maxMB, minMB > maxMB {
+            throw MCPValidationError.invalidParameter("min_size_mb", "min_size_mb (\(minMB)) must not exceed max_size_mb (\(maxMB)).")
+        }
+        if let minMB, minMB > 0 {
             criteria.sizePreset = .custom
             criteria.customMinMB = minMB
         }
-        if let maxMB = try parseOptionalBoundedDouble(args, key: "max_size_mb", minValue: 0, maxValue: 1_000_000_000), maxMB > 0 {
+        if let maxMB {
             criteria.sizePreset = .custom
             criteria.customMaxMB = maxMB
         }
-        if let extArr = args["extensions"]?.arrayValue {
-            let exts = extArr.compactMap(\.stringValue)
+        if let exts = try parseOptionalStringArray(args, key: "extensions") {
             criteria.selectedExtensions = Set(exts)
         }
-        if args["only_not_needed"]?.boolValue == true {
+        if try parseOptionalBool(args, key: "only_not_needed") == true {
             criteria.onlyNotNeeded = true
         }
-        if let junkRaw = args["junk_category"]?.stringValue, let junkCat = JunkCategory(rawValue: junkRaw) {
+        if let junkRaw = try parseOptionalString(args, key: "junk_category") {
+            guard let junkCat = JunkCategory(rawValue: junkRaw) else {
+                throw MCPValidationError.invalidParameter(
+                    "junk_category",
+                    "Unknown category '\(junkRaw)'. Expected one of: \(JunkCategory.allCases.map(\.rawValue).joined(separator: ", "))."
+                )
+            }
             criteria.selectedJunkCategories = [junkCat]
             criteria.onlyNotNeeded = true
         }
@@ -777,6 +966,8 @@ actor MCPServer {
             criteria: criteria,
             flatLimit: limit
         )
+        let limitedItems = Array(result.items.prefix(limit))
+        let isTruncated = result.isTruncated || result.items.count > limit
         let freshness = snapshotFreshnessFields(fromSnapshot: fromSnapshot, capturedAt: capturedAt)
 
         return .object([
@@ -788,8 +979,8 @@ actor MCPServer {
             "total_matched_count": .int(Int64(result.totalMatchedCount)),
             "total_matched_bytes": .int(result.totalMatchedBytes),
             "total_matched_formatted": .string(ByteFormatting.string(from: result.totalMatchedBytes)),
-            "truncated": .bool(result.isTruncated),
-            "items": .array(result.items.map(nodeJSON)),
+            "truncated": .bool(isTruncated),
+            "items": .array(limitedItems.map(nodeJSON)),
         ])
     }
 

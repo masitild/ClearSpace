@@ -133,12 +133,12 @@ public final class DiskScanner: Sendable {
             throw DiskScannerError.notADirectory(standardizedURL)
         }
 
-        let rootValues = try? standardizedURL.resourceValues(forKeys: Self.resourceKeySet)
+        let resolvedRootURL = standardizedURL.resolvingSymlinksInPath().standardizedFileURL
+        let rootValues = try? resolvedRootURL.resourceValues(forKeys: Self.resourceKeySet)
         let rootVolumeID = rootValues?.volumeIdentifier as? NSObject
-        let isScanningSystemRoot = standardizedURL.path == "/"
 
         var rootStat = stat()
-        let rootDev: dev_t? = (lstat(standardizedURL.path, &rootStat) == 0) ? rootStat.st_dev : nil
+        let rootDev: dev_t? = (stat(resolvedRootURL.path, &rootStat) == 0) ? rootStat.st_dev : nil
         let customExclusions = Set(options.customExcludedPaths.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
 
         var state = MutableScanState(startTime: startTime, onProgress: onProgress)
@@ -147,7 +147,6 @@ public final class DiskScanner: Sendable {
             values: rootValues,
             rootVolumeID: rootVolumeID,
             rootDev: rootDev,
-            isScanningSystemRoot: isScanningSystemRoot,
             depth: 0,
             insidePackage: rootValues?.isPackage ?? false,
             options: options,
@@ -298,7 +297,6 @@ public final class DiskScanner: Sendable {
         values: URLResourceValues?,
         rootVolumeID: NSObject?,
         rootDev: dev_t?,
-        isScanningSystemRoot: Bool,
         depth: Int,
         insidePackage: Bool = false,
         options: ScanOptions,
@@ -312,21 +310,31 @@ public final class DiskScanner: Sendable {
 
         // Quick Scan shallow boundary: sum subtree rapidly via POSIX without materializing deeper nodes.
         if let maxDepth = options.maxDepth, depth >= maxDepth {
+            let dirJunk = JunkClassifier.classify(
+                url: url,
+                isDirectory: true,
+                sizeBytes: 0,
+                insidePackage: insidePackage
+            )
             let totals = try accumulateSubtreePOSIX(
                 rootPath: url.path,
                 rootDev: rootDev,
-                isScanningSystemRoot: isScanningSystemRoot,
+                rootInsideJunk: dirJunk != nil,
+                rootInsidePackage: childInsidePackage,
                 options: options,
                 customExclusions: customExclusions,
                 state: &state
             )
-            let dirJunk = JunkClassifier.classify(
+            let finalDirJunk = JunkClassifier.classify(
                 url: url,
                 isDirectory: true,
                 sizeBytes: totals.allocated,
                 insidePackage: insidePackage
             )
-            let dirReclaimable: Int64 = dirJunk != nil ? totals.allocated : 0
+            let dirReclaimable: Int64 = finalDirJunk != nil ? totals.allocated : totals.reclaimable
+            if finalDirJunk != nil {
+                state.reclaimableBytesFound += max(0, totals.allocated - totals.reclaimable)
+            }
 
             return DiskNode(
                 name: url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent,
@@ -337,7 +345,7 @@ public final class DiskScanner: Sendable {
                 logicalSize: totals.logical,
                 fileCount: totals.fileCount,
                 modificationDate: values?.contentModificationDate,
-                junkClassification: dirJunk,
+                junkClassification: finalDirJunk,
                 reclaimableSize: dirReclaimable,
                 isShallowSummary: true,
                 children: []
@@ -390,7 +398,7 @@ public final class DiskScanner: Sendable {
             try Task.checkCancellation()
 
             let childPath = childURL.standardizedFileURL.path
-            if isScanningSystemRoot && Self.skippedRootSubpaths.contains(childPath) {
+            if Self.skippedRootSubpaths.contains(childPath) {
                 continue
             }
             if customExclusions.contains(childPath) {
@@ -442,7 +450,6 @@ public final class DiskScanner: Sendable {
                     values: childValues,
                     rootVolumeID: rootVolumeID,
                     rootDev: rootDev,
-                    isScanningSystemRoot: isScanningSystemRoot,
                     depth: depth + 1,
                     insidePackage: childInsidePackage,
                     options: options,
@@ -521,18 +528,23 @@ public final class DiskScanner: Sendable {
     private func accumulateSubtreePOSIX(
         rootPath: String,
         rootDev: dev_t?,
-        isScanningSystemRoot: Bool,
+        rootInsideJunk: Bool,
+        rootInsidePackage: Bool,
         options: ScanOptions,
         customExclusions: Set<String>,
         state: inout MutableScanState
-    ) throws -> (allocated: Int64, logical: Int64, fileCount: Int) {
+    ) throws -> (allocated: Int64, logical: Int64, fileCount: Int, reclaimable: Int64) {
         var totalAllocated: Int64 = 0
         var totalLogical: Int64 = 0
+        var totalReclaimable: Int64 = 0
         var totalFiles = 0
         var entryCounter = 0
 
-        var stack: [String] = [rootPath]
-        while let currentDir = stack.popLast() {
+        var stack: [(path: String, insideJunk: Bool, insidePackage: Bool)] = [
+            (rootPath, rootInsideJunk, rootInsidePackage),
+        ]
+        while let current = stack.popLast() {
+            let currentDir = current.path
             state.directoriesScanned += 1
             guard let dir = opendir(currentDir) else {
                 state.skippedPermissionCount += 1
@@ -559,7 +571,7 @@ public final class DiskScanner: Sendable {
                 }
 
                 let childPath = currentDir == "/" ? "/\(name)" : "\(currentDir)/\(name)"
-                if isScanningSystemRoot && Self.skippedRootSubpaths.contains(childPath) {
+                if Self.skippedRootSubpaths.contains(childPath) {
                     continue
                 }
                 if customExclusions.contains(childPath) {
@@ -591,8 +603,18 @@ public final class DiskScanner: Sendable {
                         state.recordExcludedCloud(url: URL(fileURLWithPath: childPath))
                         continue
                     }
-                    stack.append(childPath)
+                    let childURL = URL(fileURLWithPath: childPath)
+                    let isPkg = current.insidePackage || childURL.pathExtension.lowercased() == "app"
+                    let dirIsJunk = current.insideJunk || (
+                        !current.insidePackage
+                            && JunkClassifier.classify(url: childURL, isDirectory: true, sizeBytes: 0, insidePackage: current.insidePackage) != nil
+                    )
+                    stack.append((childPath, dirIsJunk, isPkg))
                 } else {
+                    if options.excludeCloudDrives && (st.st_flags & UInt32(SF_DATALESS)) != 0 {
+                        state.recordExcludedCloud(url: URL(fileURLWithPath: childPath))
+                        continue
+                    }
                     let alloc = Int64(st.st_blocks) * 512
                     let log = Int64(st.st_size)
                     totalAllocated += alloc
@@ -600,13 +622,20 @@ public final class DiskScanner: Sendable {
                     totalFiles += 1
                     state.filesScanned += 1
                     state.totalBytesFound += alloc
+                    if current.insideJunk || (
+                        !current.insidePackage
+                            && JunkClassifier.classify(url: URL(fileURLWithPath: childPath), isDirectory: false, sizeBytes: alloc, insidePackage: current.insidePackage) != nil
+                    ) {
+                        totalReclaimable += alloc
+                        state.reclaimableBytesFound += alloc
+                    }
                 }
             }
 
             state.emitProgress(currentPath: currentDir, force: false)
         }
 
-        return (totalAllocated, totalLogical, totalFiles)
+        return (totalAllocated, totalLogical, totalFiles, totalReclaimable)
     }
 
     private static func allocatedSize(from values: URLResourceValues?) -> Int64 {

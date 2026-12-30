@@ -52,17 +52,19 @@ public enum TreemapLayout {
         bounds: (width: Double, height: Double),
         maxItems: Int = 60
     ) -> [TreemapRect] {
-        guard bounds.width > 0, bounds.height > 0 else { return [] }
+        guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else { return [] }
+
+        let canvasArea = bounds.width * bounds.height
+        guard canvasArea.isFinite, canvasArea > 0 else { return [] }
 
         let positive = nodes.filter { $0.allocatedSize > 0 }.sorted { $0.allocatedSize > $1.allocatedSize }
         guard !positive.isEmpty else { return [] }
 
         let visibleNodes = maxItems > 0 ? Array(positive.prefix(maxItems)) : positive
-        let totalBytes = Double(visibleNodes.reduce(0) { $0 + $1.allocatedSize })
-        guard totalBytes > 0 else { return [] }
+        let totalBytes = visibleNodes.reduce(0.0) { $0 + Double($1.allocatedSize) }
+        guard totalBytes.isFinite, totalBytes > 0 else { return [] }
 
-        let fullTotalBytes = Double(positive.reduce(0) { $0 + $1.allocatedSize })
-        let canvasArea = bounds.width * bounds.height
+        let fullTotalBytes = positive.reduce(0.0) { $0 + Double($1.allocatedSize) }
 
         let items = visibleNodes.map { node in
             WeightedItem(

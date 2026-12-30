@@ -18,14 +18,18 @@ import re
 import sys
 from typing import Any
 
-# Prefix matching command position (start of string/segment, wrappers, or subshell starts).
+# Prefix matching command position: start of line (allowing whitespace), separators,
+# subshell starts, control-flow keywords (then/do/else/elif), env assignments, wrappers, or xargs.
 _CMD_POS = (
-    r"(?:^|(?:[;&|\n`(]|\$\()\s*)"
-    r"(?:(?:sudo|env|command|nohup|time|builtin|exec)\s+(?:-[A-Za-z0-9-]+\s+)*)*"
-    r"(?:xargs\s+(?:-[A-Za-z0-9-]+\s+(?:\S+\s+)?)*)?"
+    r"(?:(?:^|(?:[;&|\n`(]|\$\()\s*)|\s*(?:\bthen\b|\bdo\b|\belse\b|\belif\b)\s+)"
+    r"\s*"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
+    r"(?:(?:sudo|env|command|nohup|time|builtin|exec)\s+(?:-[A-Za-z0-9-]+\s+|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)*"
+    r"(?:xargs\s+(?:-[A-Za-z0-9{}\[\].,:=_-]+\s+)*)?"
 )
-_OPTIONAL_BIN = r"(?:(?:/usr/bin/|/bin/|/opt/homebrew/bin/)?)"
+_OPTIONAL_BIN = r"(?:(?:/usr/bin/|/bin/|/usr/sbin/|/sbin/|/usr/local/bin/|/opt/homebrew/bin/)?)"
 _Q = r"[\\'\"]?"
+_GIT_OPTS = r"(?:\s+(?:-C\s+\S+|-c\s+\S+|--git-dir(?:=\S+|\s+\S+)|--work-tree(?:=\S+|\s+\S+)|--no-pager))*?"
 
 # Patterns matching deletion/destructive shell commands or inline scripting deletions.
 COMMAND_DELETION_PATTERNS: list[tuple[str, str]] = [
@@ -40,10 +44,10 @@ COMMAND_DELETION_PATTERNS: list[tuple[str, str]] = [
     (_CMD_POS + _OPTIONAL_BIN + _Q + r"dd\b[^\n;&|]*\bof=", "dd of="),
     (_CMD_POS + _OPTIONAL_BIN + _Q + r"find\b[^\n;&|]*\s-delete\b", "find -delete"),
     (_CMD_POS + _OPTIONAL_BIN + _Q + r"find\b[^\n;&|]*\s-exec(?:dir)?\s+(?:\\|/usr/bin/|/bin/)?(?:rm|rmdir|unlink|trash)\b", "find -exec delete"),
-    (_CMD_POS + _OPTIONAL_BIN + _Q + r"git\b[^\n;&|]*\bclean\b", "git clean"),
-    (_CMD_POS + _OPTIONAL_BIN + _Q + r"git\b[^\n;&|]*\breset\b[^\n;&|]*--hard\b", "git reset --hard"),
+    (_CMD_POS + _OPTIONAL_BIN + _Q + r"git" + _GIT_OPTS + r"\s+clean\b", "git clean"),
+    (_CMD_POS + _OPTIONAL_BIN + _Q + r"git" + _GIT_OPTS + r"\s+reset\b[^\n;&|]*--hard\b", "git reset --hard"),
     (_CMD_POS + _OPTIONAL_BIN + _Q + r"rsync\b[^\n;&|]*--delete(?:-[a-z-]+)?\b", "rsync --delete"),
-    (_CMD_POS + _OPTIONAL_BIN + _Q + r"diskutil\b[^\n;&|]*\b(?:erase|secureErase|zeroDisk|apfs\s+delete)\b", "diskutil delete/erase"),
+    (_CMD_POS + _OPTIONAL_BIN + _Q + r"diskutil\b[^\n;&|]*\b(?:erase|eraseVolume|eraseDisk|secureErase|zeroDisk|apfs\s+delete)\b", "diskutil delete/erase"),
     (_CMD_POS + _OPTIONAL_BIN + _Q + r"tmutil\b[^\n;&|]*\bdelete\b", "tmutil delete"),
     (_CMD_POS + _OPTIONAL_BIN + _Q + r"brew\b[^\n;&|]*\bcleanup\b", "brew cleanup"),
     (_CMD_POS + _OPTIONAL_BIN + _Q + r"xcrun\s+simctl\s+delete\b", "simctl delete"),
@@ -58,37 +62,51 @@ COMMAND_DELETION_PATTERNS: list[tuple[str, str]] = [
     (r"\btrashItem\s*\(", "FileManager.trashItem"),
 ]
 
-# Patterns for sub-commands invoked via shell -c or eval.
+# Patterns for sub-commands invoked via shell -c (including multi-flag forms like `bash -e -c`) or eval.
 SUBSHELL_CMD_PATTERN = re.compile(
-    r"\b(?:bash|sh|zsh|dash|ksh)\s+(?:-[a-zA-Z]*c[a-zA-Z]*)\s+(?:'([^']*)'|\"([^\"]*)\"|(\S+))"
+    r"\b(?:bash|sh|zsh|dash|ksh)\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*c[a-zA-Z]*\s+(?:'([^']*)'|\"([^\"]*)\"|(\S+))"
     r"|\beval\s+(?:'([^']*)'|\"([^\"]*)\"|([^\n;&|]+))",
     re.IGNORECASE,
 )
 
-# Shell commands that modify hook files directly (bypassing edit_file/write_file guards).
+# Shell commands that modify hook files or `.agents/hooks` directories directly.
 HOOK_PATH_REFERENCE_PATTERN = re.compile(
-    r"(?:\.agents/hooks\.json|deletion_guard\.py)", re.IGNORECASE
+    r"(?:^|[\s/'\"=])(?:[^\s'\"]*/)?\.agents/hooks(?:\.json|/|\b)"
+    r"|(?:^|[\s/'\"=])(?:[^\s'\"]*/)?deletion_guard\.py\b"
+    r"|(?:^|[\s/'\"=])(?:[^\s'\"]*/)?\.agents(?:/|\s|$)",
+    re.IGNORECASE,
 )
 HOOK_MUTATION_PATTERN = re.compile(
-    r"(?:\bsed\b|\bperl\b|\bawk\b|\btee\b|\bmv\b|\bcp\b|\bchmod\b|\bln\b|\bpython3?\b|\bruby\b|\brm\b|\btruncate\b|>>?)",
+    r"(?:\bsed\b|\bperl\b|\bawk\b|\btee\b|\bmv\b|\bcp\b|\bchmod\b|\bchown\b|\bln\b|\bpython3?\b|\bruby\b|\brm\b|\btruncate\b|>>?)",
     re.IGNORECASE,
 )
 
-# Patterns matching destructive filesystem APIs inside Swift source code.
-SWIFT_DESTRUCTIVE_PATTERNS: list[tuple[str, str]] = [
+# Permanent deletion APIs forbidden EVERYWHERE in Sources/ (including Sources/ClearSpaceCore/Safety/).
+SWIFT_PERMANENT_DELETE_PATTERNS: list[tuple[str, str]] = [
     (r"\bremoveItem\s*\(", "removeItem("),
-    (r"\btrashItem\s*\(", "trashItem("),
     (r"\bDarwin\.unlink\s*\(", "Darwin.unlink("),
+    (r"\bDarwin\.remove\s*\(", "Darwin.remove("),
     (r"\bunlink\s*\(", "unlink("),
+    (r"\bunlinkat\s*\(", "unlinkat("),
     (r"\brmdir\s*\(", "rmdir("),
     (r"\btruncate\s*\(", "truncate("),
+    (r"\bftruncate\s*\(", "ftruncate("),
+    (r"\brecycle\s*\(", "NSWorkspace.recycle("),
+]
+
+# Recoverable Trash API permitted ONLY inside Sources/ClearSpaceCore/Safety/SafeTrashExecutor.swift.
+SWIFT_TRASH_PATTERNS: list[tuple[str, str]] = [
+    (r"\btrashItem\s*\(", "trashItem("),
 ]
 
 COMPILED_COMMAND_PATTERNS = [
     (re.compile(pattern, re.IGNORECASE), label) for pattern, label in COMMAND_DELETION_PATTERNS
 ]
-COMPILED_SWIFT_PATTERNS = [
-    (re.compile(pattern), label) for pattern, label in SWIFT_DESTRUCTIVE_PATTERNS
+COMPILED_SWIFT_PERMANENT_PATTERNS = [
+    (re.compile(pattern), label) for pattern, label in SWIFT_PERMANENT_DELETE_PATTERNS
+]
+COMPILED_SWIFT_TRASH_PATTERNS = [
+    (re.compile(pattern), label) for pattern, label in SWIFT_TRASH_PATTERNS
 ]
 
 
@@ -99,20 +117,28 @@ def _normalize_path(path: str) -> str:
 
 
 def _is_hook_file(path: str) -> bool:
-    norm = _normalize_path(path)
+    norm = _normalize_path(path).lower()
     return (
-        norm.endswith("/.agents/hooks.json")
-        or norm == ".agents/hooks.json"
-        or norm.endswith("/.agents/hooks/deletion_guard.py")
+        norm == ".agents/hooks.json"
+        or norm.endswith("/.agents/hooks.json")
         or norm == ".agents/hooks/deletion_guard.py"
+        or norm.endswith("/.agents/hooks/deletion_guard.py")
+        or norm.startswith(".agents/hooks/")
+        or "/.agents/hooks/" in norm
     )
 
 
-def _is_guarded_app_source(path: str) -> bool:
-    norm = _normalize_path(path)
-    in_sources = "/Sources/" in norm or norm.startswith("Sources/")
-    in_safety = "/Sources/ClearSpaceCore/Safety/" in norm or norm.startswith("Sources/ClearSpaceCore/Safety/")
-    return in_sources and not in_safety
+def _is_any_app_source(path: str) -> bool:
+    norm = _normalize_path(path).lower()
+    return "/sources/" in norm or norm.startswith("sources/")
+
+
+def _is_safe_trash_executor(path: str) -> bool:
+    norm = _normalize_path(path).lower()
+    return (
+        norm == "sources/clearspacecore/safety/safetrashexecutor.swift"
+        or norm.endswith("/sources/clearspacecore/safety/safetrashexecutor.swift")
+    )
 
 
 def _extract_written_text(args: dict[str, Any]) -> str:
@@ -162,12 +188,16 @@ def find_command_deletions(command_line: str) -> list[str]:
     return matches
 
 
-def find_swift_destructive_apis(text: str) -> list[str]:
+def find_swift_destructive_apis(text: str, allow_trash_item: bool = False) -> list[str]:
     """Return labels of destructive filesystem APIs detected in source text."""
     matches: list[str] = []
-    for regex, label in COMPILED_SWIFT_PATTERNS:
+    for regex, label in COMPILED_SWIFT_PERMANENT_PATTERNS:
         if regex.search(text):
             matches.append(label)
+    if not allow_trash_item:
+        for regex, label in COMPILED_SWIFT_TRASH_PATTERNS:
+            if regex.search(text):
+                matches.append(label)
     return matches
 
 
@@ -237,9 +267,12 @@ def evaluate_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 ),
             }
 
-        if _is_guarded_app_source(path):
+        if _is_any_app_source(path):
             text = _extract_written_text(args)
-            matches = find_swift_destructive_apis(text)
+            matches = find_swift_destructive_apis(
+                text,
+                allow_trash_item=_is_safe_trash_executor(path),
+            )
             if matches:
                 matched_str = ", ".join(matches)
                 return {

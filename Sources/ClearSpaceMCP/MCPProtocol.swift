@@ -25,10 +25,7 @@ enum JSONValue: Sendable, Equatable {
         case .int(let i):
             return Int(exactly: i)
         case .double(let d):
-            guard d.isFinite, d >= Double(Int.min), d < Double(Int.max) else {
-                return nil
-            }
-            return Int(d)
+            return Int(exactly: d)
         default:
             return nil
         }

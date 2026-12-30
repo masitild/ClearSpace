@@ -1,8 +1,8 @@
 class Clearspace < Formula
   desc "Read-only MCP server for ClearSpace macOS disk space analysis"
   homepage "https://github.com/masitild/ClearSpace"
-  url "https://github.com/masitild/ClearSpace/releases/download/v0.4.1/ClearSpaceMCP-0.4.1-macos-arm64.tar.gz"
-  version "0.4.1"
+  url "https://github.com/masitild/ClearSpace/releases/download/v0.4.2/ClearSpaceMCP-0.4.2-macos-arm64.tar.gz"
+  version "0.4.2"
   # sha256 "REPLACE_WITH_SHA256_FROM_RELEASE"
   license "MIT"
 

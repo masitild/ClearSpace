@@ -129,14 +129,18 @@ struct JunkExplorerView: View {
                 .buttonStyle(.plain)
 
                 if viewModel.isCleanupModeUnlocked && !group.items.isEmpty {
+                    let isTruncated = group.items.count < group.itemCount
                     Button {
                         viewModel.requestMoveToTrash(
                             nodes: group.items,
                             title: "Move \(group.category.displayName) to Trash"
                         )
                     } label: {
-                        Label("Trash Group…", systemImage: "trash")
-                            .font(.caption)
+                        Label(
+                            isTruncated ? "Trash Top \(group.items.count)…" : "Trash Group…",
+                            systemImage: "trash"
+                        )
+                        .font(.caption)
                     }
                     .buttonStyle(.bordered)
                     .tint(.red)
@@ -147,6 +151,20 @@ struct JunkExplorerView: View {
 
             if isExpanded {
                 Divider()
+                if group.items.count < group.itemCount {
+                    HStack {
+                        Image(systemName: "info.circle")
+                            .foregroundStyle(.secondary)
+                        Text("Showing top \(group.items.count) of \(group.itemCount.formatted()) items. Trash Group only moves the listed items.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(Color.orange.opacity(0.07))
+                    Divider()
+                }
                 LazyVStack(spacing: 0) {
                     ForEach(group.items) { node in
                         HStack(spacing: 10) {

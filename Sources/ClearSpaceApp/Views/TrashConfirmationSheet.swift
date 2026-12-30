@@ -123,7 +123,7 @@ struct TrashConfirmationSheet: View {
 
             HStack {
                 Button("Cancel") {
-                    viewModel.pendingTrashBatch = nil
+                    viewModel.activeSheet = nil
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -137,7 +137,7 @@ struct TrashConfirmationSheet: View {
                 }
 
                 Button {
-                    viewModel.confirmAndExecutePendingTrash()
+                    viewModel.confirmAndExecutePendingTrash(expectedBatchID: batch.id)
                 } label: {
                     Label("Move to Trash", systemImage: "trash.fill")
                         .font(.body.weight(.semibold))
@@ -150,5 +150,8 @@ struct TrashConfirmationSheet: View {
         }
         .padding(22)
         .frame(width: 640, height: 500)
+        .onChange(of: batch.id) { _, _ in
+            userConfirmed = false
+        }
     }
 }

@@ -73,12 +73,45 @@ public enum CloudDriveClassifier {
             && values.ubiquitousItemDownloadingStatus == .notDownloaded
     }
 
+    /// Returns true if a file has the APFS `SF_DATALESS` flag set (evicted cloud placeholder).
+    public static func isDatalessFile(atPath path: String) -> Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return false }
+        return (st.st_flags & UInt32(SF_DATALESS)) != 0
+    }
+
+    /// Returns true when `url` is a cloud-sync root OR lives inside one (checking both literal
+    /// and symlink-resolved ancestor components for FileProvider symlinks and classic sync roots).
+    public static func isInsideCloudDrive(url: URL) -> Bool {
+        let standardized = url.standardizedFileURL
+        let resolved = standardized.resolvingSymlinksInPath().standardizedFileURL
+        return pathIsCloudOrDescendant(standardized.path) || pathIsCloudOrDescendant(resolved.path)
+    }
+
+    private static func pathIsCloudOrDescendant(_ path: String) -> Bool {
+        let lower = path.lowercased()
+        if lower.hasSuffix("/library/cloudstorage")
+            || lower.contains("/library/cloudstorage/")
+            || lower.hasSuffix("/library/mobile documents")
+            || lower.contains("/library/mobile documents/")
+        {
+            return true
+        }
+        for component in lower.split(separator: "/") {
+            let name = String(component)
+            if cloudFolderNames.contains(name) || name.hasPrefix("onedrive - ") {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Returns the first cloud-sync directory or un-downloaded cloud placeholder at or inside `url`,
     /// without following symlinks into external folders. Used before Trash confirmation so skipped
     /// cloud items are never silently trashed with a parent folder.
     public static func firstCloudItem(in url: URL) -> URL? {
         let standardized = url.standardizedFileURL
-        if isCloudDriveDirectory(url: standardized) {
+        if isInsideCloudDrive(url: standardized) {
             return standardized
         }
         let keys: Set<URLResourceKey> = [
@@ -92,7 +125,13 @@ public enum CloudDriveClassifier {
         }
 
         var st = stat()
-        guard lstat(standardized.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else {
+        guard lstat(standardized.path, &st) == 0 else {
+            return nil
+        }
+        if (st.st_mode & S_IFMT) != S_IFLNK && (st.st_flags & UInt32(SF_DATALESS)) != 0 {
+            return standardized
+        }
+        guard (st.st_mode & S_IFMT) == S_IFDIR else {
             return nil
         }
 
@@ -110,7 +149,7 @@ public enum CloudDriveClassifier {
             if vals?.isDirectory == true && isCloudDriveDirectory(url: child) {
                 return child
             }
-            if isCloudOnlyPlaceholder(values: vals) {
+            if isCloudOnlyPlaceholder(values: vals) || isDatalessFile(atPath: child.path) {
                 return child
             }
         }

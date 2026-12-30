@@ -101,10 +101,14 @@ enum FinderRevealPlannerTests {
                 .appendingPathComponent("gone-file.dmg")
 
             let action = FinderRevealPlanner.plan(for: missingNested, isDirectory: false, isPackage: false)
-            runner.expectEqual(
-                action,
-                .openExistingParent(url: resolvedRoot.appendingPathComponent("ExistingParent"))
-            )
+            var realBuf = [CChar](repeating: 0, count: Int(PATH_MAX))
+            let expectedExisting: URL
+            if let ptr = realpath(existingDir.path, &realBuf) {
+                expectedExisting = URL(fileURLWithPath: String(cString: ptr), isDirectory: true)
+            } else {
+                expectedExisting = existingDir.resolvingSymlinksInPath().standardizedFileURL
+            }
+            runner.expectEqual(action, .openExistingParent(url: expectedExisting))
         }
 
         await runner.test("FinderRevealPlanner: root path opens directly as volumeRoot") {
@@ -116,6 +120,15 @@ enum FinderRevealPlannerTests {
             runner.expectEqual(
                 action,
                 .openDirectoryDirectly(url: URL(fileURLWithPath: "/"), reason: .volumeRoot)
+            )
+        }
+
+        await runner.test("FinderRevealPlanner: missing path under symlinked /tmp resolves to /private/tmp") {
+            let missing = URL(fileURLWithPath: "/tmp/clearspace-missing-dir-\(UUID().uuidString)/file.dmg")
+            let action = FinderRevealPlanner.plan(for: missing, isDirectory: false, isPackage: false)
+            runner.expectEqual(
+                action,
+                .openExistingParent(url: URL(fileURLWithPath: "/private/tmp"))
             )
         }
     }

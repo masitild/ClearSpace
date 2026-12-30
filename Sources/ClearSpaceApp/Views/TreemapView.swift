@@ -10,83 +10,103 @@ struct TreemapView: View {
             if viewModel.displayedNodes.isEmpty {
                 emptyState
             } else {
-                GeometryReader { geo in
-                    let pad = 8.0
-                    let usableW = max(1, Double(geo.size.width) - pad * 2)
-                    let usableH = max(1, Double(geo.size.height) - pad * 2)
-                    let rects = TreemapLayout.compute(
-                        nodes: viewModel.displayedNodes,
-                        bounds: (width: usableW, height: usableH),
-                        maxItems: 64
-                    )
-
-                    ZStack(alignment: .topLeading) {
-                        ForEach(rects) { rect in
-                            TreemapTileView(
-                                rect: rect,
-                                isSelected: viewModel.selectedNode?.id == rect.node.id,
-                                isHovered: hoveredNode?.id == rect.node.id
-                            )
-                            .frame(width: max(0, rect.width - 2), height: max(0, rect.height - 2))
-                            .offset(x: pad + rect.x + 1, y: pad + rect.y + 1)
-                            .onHover { inside in
-                                if inside {
-                                    hoveredNode = rect.node
-                                } else if hoveredNode?.id == rect.node.id {
-                                    hoveredNode = nil
-                                }
-                            }
-                            .onTapGesture(count: 2) {
-                                viewModel.navigateInto(rect.node)
-                            }
-                            .onTapGesture(count: 1) {
-                                viewModel.selectedNode = rect.node
-                            }
-                            .contextMenu {
-                                if rect.node.isDirectory {
-                                    Button("Drill Into Folder") {
-                                        viewModel.navigateInto(rect.node)
-                                    }
-                                }
-                                Button("Reveal in Finder") {
-                                    viewModel.revealInFinder(rect.node)
-                                }
-                                Button("Copy Path") {
-                                    viewModel.copyPath(rect.node)
-                                }
-                                if viewModel.isCleanupModeUnlocked && !viewModel.safetyGuard.isProtectedPath(rect.node.url) {
-                                    Divider()
-                                    Button("Move to Trash…", role: .destructive) {
-                                        viewModel.requestMoveToTrash(nodes: [rect.node], title: "Move \(rect.node.name) to Trash")
-                                    }
-                                }
-                            }
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(tileAccessibilityLabel(rect.node))
-                            .accessibilityValue(String(format: "%.1f percent of folder", rect.percentage))
-                            .accessibilityHint(rect.node.isDirectory ? "Double-click to open folder, or click to inspect." : "Click to inspect item details.")
-                            .accessibilityAddTraits(viewModel.selectedNode?.id == rect.node.id ? [.isButton, .isSelected] : [.isButton])
-                            .accessibilityAction(named: rect.node.isDirectory ? "Open Folder" : "Select") {
-                                if rect.node.isDirectory {
-                                    viewModel.navigateInto(rect.node)
-                                } else {
-                                    viewModel.selectedNode = rect.node
-                                }
-                            }
-                            .accessibilityAction(named: "Reveal in Finder") {
-                                viewModel.revealInFinder(rect.node)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }
-                .background(Color(nsColor: .underPageBackgroundColor))
-
+                treemapCanvas
                 Divider()
                 hoverStatusBar
                 Divider()
                 legendBar
             }
+        }
+        .onChange(of: viewModel.currentFolder?.id) { _, _ in
+            hoveredNode = nil
+        }
+        .onChange(of: viewModel.displayedNodes.count) { _, _ in
+            hoveredNode = nil
+        }
+    }
+
+    private var treemapCanvas: some View {
+        GeometryReader { geo in
+            let pad = 8.0
+            let usableW = max(1, Double(geo.size.width) - pad * 2)
+            let usableH = max(1, Double(geo.size.height) - pad * 2)
+            let rects = TreemapLayout.compute(
+                nodes: viewModel.displayedNodes,
+                bounds: (width: usableW, height: usableH),
+                maxItems: 64
+            )
+
+            ZStack(alignment: .topLeading) {
+                ForEach(rects) { rect in
+                    treemapTile(for: rect, pad: pad)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .background(Color(nsColor: .underPageBackgroundColor))
+    }
+
+    @ViewBuilder
+    private func treemapTile(for rect: TreemapRect, pad: Double) -> some View {
+        let isSelected = viewModel.selectedNode?.id == rect.node.id
+        let isHovered = hoveredNode?.id == rect.node.id
+        let traits: AccessibilityTraits = isSelected ? [.isButton, .isSelected] : [.isButton]
+        let defaultAction = {
+            if rect.node.isDirectory {
+                viewModel.navigateInto(rect.node)
+            } else {
+                viewModel.selectedNode = rect.node
+            }
+        }
+
+        TreemapTileView(
+            rect: rect,
+            isSelected: isSelected,
+            isHovered: isHovered
+        )
+        .frame(width: max(0, rect.width - 2), height: max(0, rect.height - 2))
+        .offset(x: pad + rect.x + 1, y: pad + rect.y + 1)
+        .onHover { inside in
+            if inside {
+                hoveredNode = rect.node
+            } else if hoveredNode?.id == rect.node.id {
+                hoveredNode = nil
+            }
+        }
+        .onTapGesture(count: 2) {
+            viewModel.navigateInto(rect.node)
+        }
+        .onTapGesture(count: 1) {
+            viewModel.selectedNode = rect.node
+        }
+        .contextMenu {
+            if rect.node.isDirectory {
+                Button("Drill Into Folder") {
+                    viewModel.navigateInto(rect.node)
+                }
+            }
+            Button("Reveal in Finder") {
+                viewModel.revealInFinder(rect.node)
+            }
+            Button("Copy Path") {
+                viewModel.copyPath(rect.node)
+            }
+            if viewModel.isCleanupModeUnlocked && !viewModel.safetyGuard.isProtectedPath(rect.node.url) {
+                Divider()
+                Button("Move to Trash…", role: .destructive) {
+                    viewModel.requestMoveToTrash(nodes: [rect.node], title: "Move \(rect.node.name) to Trash")
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(tileAccessibilityLabel(rect.node))
+        .accessibilityValue(String(format: "%.1f percent of folder", rect.percentage))
+        .accessibilityHint(rect.node.isDirectory ? "Double-click to open folder, or click to inspect." : "Click to inspect item details.")
+        .accessibilityAddTraits(traits)
+        .accessibilityAction(.default, defaultAction)
+        .accessibilityAction(named: rect.node.isDirectory ? "Open Folder" : "Select", defaultAction)
+        .accessibilityAction(named: "Reveal in Finder") {
+            viewModel.revealInFinder(rect.node)
         }
     }
 

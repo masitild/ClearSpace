@@ -158,23 +158,67 @@ enum DuplicateDetectorTests {
             let root = URL(fileURLWithPath: "/tmp/clearspace-dup-cancel-\(UUID().uuidString)")
             try fm.createDirectory(at: root, withIntermediateDirectories: true)
             let payload = Data(repeating: 0x5E, count: 65_536)
-            for idx in 0..<25 {
+            for idx in 0..<40 {
                 try payload.write(to: root.appendingPathComponent("f\(idx).bin"))
             }
             let scan = try await DiskScanner().scan(rootURL: root)
+            let box = DupTaskBox()
             let task = Task.detached {
                 try await DuplicateDetector().findDuplicates(
                     in: scan.rootNode,
                     options: DuplicateScanOptions(minFileSizeBytes: 10_000)
-                )
+                ) { _ in
+                    box.cancel()
+                }
             }
-            task.cancel()
+            box.set(task)
             do {
                 _ = try await task.value
                 runner.fail("Expected CancellationError when duplicate scan is cancelled")
             } catch is CancellationError {
                 // Expected
             }
+        }
+
+        await runner.test("DuplicateDetector: ignores symlinks even when minFileSizeBytes is small") {
+            let fm = FileManager.default
+            let root = URL(fileURLWithPath: "/tmp/clearspace-dup-sym-\(UUID().uuidString)")
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            let realFile = root.appendingPathComponent("real.dat")
+            try Data(repeating: 0x91, count: 2_048).write(to: realFile)
+            try fm.createSymbolicLink(at: root.appendingPathComponent("link1"), withDestinationURL: realFile)
+            try fm.createSymbolicLink(at: root.appendingPathComponent("link2"), withDestinationURL: realFile)
+
+            let scan = try await DiskScanner().scan(rootURL: root)
+            let report = try await DuplicateDetector().findDuplicates(
+                in: scan.rootNode,
+                options: DuplicateScanOptions(minFileSizeBytes: 1)
+            )
+            runner.expectEqual(report.groups.count, 0, "Symlinks must never be hashed or reported as duplicates")
+        }
+    }
+
+    private final class DupTaskBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: Task<DuplicateReport, Error>?
+        private var cancelled = false
+
+        func set(_ newTask: Task<DuplicateReport, Error>) {
+            lock.lock()
+            task = newTask
+            let shouldCancel = cancelled
+            lock.unlock()
+            if shouldCancel {
+                newTask.cancel()
+            }
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let current = task
+            lock.unlock()
+            current?.cancel()
         }
     }
 }

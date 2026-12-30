@@ -34,7 +34,9 @@ jobs:
           test -f build/ClearSpace.app/Contents/MacOS/ClearSpaceApp
           test -f build/ClearSpace.app/Contents/Resources/AppIcon.icns
           test -f build/ClearSpace.app/Contents/Info.plist
-          test -f build/ClearSpaceMCP
+          test -x build/ClearSpaceMCP
+          codesign --verify --deep --strict --verbose=2 build/ClearSpace.app
+          codesign --verify --strict --verbose=2 build/ClearSpaceMCP
           codesign -dvvv build/ClearSpace.app
           file build/ClearSpace.app/Contents/MacOS/ClearSpaceApp build/ClearSpaceMCP build/ClearSpace.app/Contents/Resources/AppIcon.icns
 

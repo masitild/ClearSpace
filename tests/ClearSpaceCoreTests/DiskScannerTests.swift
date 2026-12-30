@@ -150,24 +150,56 @@ enum DiskScannerTests {
             let appNode = scan.rootNode.children.first { $0.name == "Test.app" }
             runner.expectEqual(appNode?.reclaimableSize, 0, "Files inside .app package must not count as reclaimable junk")
 
-            // Verify cancellation reaches detached DiskScanner.scan via withTaskCancellationHandler.
+            // Deterministic cancellation triggered from inside onProgress while scanning >250 entries.
+            let manyDir = root.appendingPathComponent("ManyFiles")
+            try fm.createDirectory(at: manyDir, withIntermediateDirectories: true)
+            for idx in 0..<280 {
+                try Data(repeating: 0x03, count: 64).write(to: manyDir.appendingPathComponent("file-\(idx).dat"))
+            }
+            let box = TaskBox()
             let outer = Task {
                 let detached = Task.detached(priority: .userInitiated) {
-                    try await DiskScanner().scan(rootURL: root)
+                    try await DiskScanner().scan(rootURL: manyDir) { _ in
+                        box.cancel()
+                    }
                 }
+                box.set(detached)
                 return try await withTaskCancellationHandler {
                     try await detached.value
                 } onCancel: {
                     detached.cancel()
                 }
             }
-            outer.cancel()
             do {
                 _ = try await outer.value
-                runner.fail("Expected CancellationError when outer task is cancelled")
+                runner.fail("Expected CancellationError when scan is cancelled mid-progress")
             } catch is CancellationError {
                 // Expected
             }
+        }
+    }
+
+    private final class TaskBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: Task<ScanResult, Error>?
+        private var cancelled = false
+
+        func set(_ newTask: Task<ScanResult, Error>) {
+            lock.lock()
+            task = newTask
+            let shouldCancel = cancelled
+            lock.unlock()
+            if shouldCancel {
+                newTask.cancel()
+            }
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let current = task
+            lock.unlock()
+            current?.cancel()
         }
     }
 

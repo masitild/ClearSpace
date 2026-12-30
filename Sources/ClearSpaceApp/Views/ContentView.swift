@@ -99,7 +99,7 @@ struct ContentView: View {
                             Label("Quick Scan", systemImage: "bolt.fill")
                                 .labelStyle(.titleAndIcon)
                         }
-                        .help("Fast upper-level scan of Macintosh HD (⌘⇧Q)")
+                        .help("Fast upper-level scan of Macintosh HD (⌘⇧K)")
                         .accessibilityLabel("Quick Scan")
                         .accessibilityHint("Scans upper folder levels quickly while summing deeper folder sizes.")
 
@@ -138,14 +138,15 @@ struct ContentView: View {
                 }
             }
             .searchable(text: $viewModel.criteria.searchQuery, placement: .toolbar, prompt: "Filter by file or folder name")
-            .sheet(isPresented: $viewModel.isSafetySheetPresented) {
-                SafetyPolicySheet(viewModel: viewModel)
-            }
-            .sheet(isPresented: $viewModel.isAccessSheetPresented) {
-                AccessPrecheckSheet(viewModel: viewModel)
-            }
-            .sheet(item: $viewModel.pendingTrashBatch) { batch in
-                TrashConfirmationSheet(viewModel: viewModel, batch: batch)
+            .sheet(item: $viewModel.activeSheet) { sheet in
+                switch sheet {
+                case .safety:
+                    SafetyPolicySheet(viewModel: viewModel)
+                case .access:
+                    AccessPrecheckSheet(viewModel: viewModel)
+                case .trash(let batch):
+                    TrashConfirmationSheet(viewModel: viewModel, batch: batch)
+                }
             }
             .overlay(alignment: .bottom) {
                 if let toast = viewModel.statusToast {
@@ -208,7 +209,9 @@ struct ContentView: View {
             let reclaimed = ByteFormatting.string(from: viewModel.junkSummary.totalReclaimableBytes)
             return "\(root.url.path) • \(root.formattedSize) • \(reclaimed) potentially unneeded"
         }
-        return "Strictly read-only disk inspector"
+        return viewModel.isCleanupModeUnlocked
+            ? "Cleanup Mode unlocked (Move to Trash only)"
+            : "Strictly read-only disk inspector"
     }
 
     @ViewBuilder
@@ -233,7 +236,7 @@ struct ContentView: View {
                 .controlSize(.small)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
-                    Text("Scanning \(viewModel.lastScanURL?.lastPathComponent ?? "")…")
+                    Text("Scanning \(viewModel.activeScanTargetName ?? viewModel.lastScanURL?.lastPathComponent ?? "")…")
                         .font(.subheadline.weight(.semibold))
                     Text("\(viewModel.scanProgress.filesScanned.formatted()) files")
                         .font(.caption)
@@ -311,12 +314,17 @@ struct ContentView: View {
                     Text("Explore what uses space by type, size, file format, and potentially unnecessary files.")
                         .font(.body)
                         .foregroundStyle(.secondary)
-                    Label("Read-Only Mode Active — Nothing can be deleted without future explicit permission hooks", systemImage: "lock.shield.fill")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(.green.opacity(0.12), in: Capsule())
+                    Label(
+                        viewModel.isCleanupModeUnlocked
+                            ? "Cleanup Mode Unlocked — Move to Trash only (explicit confirmation required)"
+                            : "Read-Only Mode Active — Nothing can be deleted without explicit permission",
+                        systemImage: viewModel.isCleanupModeUnlocked ? "exclamationmark.shield.fill" : "lock.shield.fill"
+                    )
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(viewModel.isCleanupModeUnlocked ? .orange : .green)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background((viewModel.isCleanupModeUnlocked ? Color.orange : Color.green).opacity(0.12), in: Capsule())
                 }
                 .padding(.top, 36)
 

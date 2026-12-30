@@ -6,6 +6,29 @@ import Foundation
 @_silgen_name("flock")
 private func snapshotFlock(_ fd: Int32, _ operation: Int32) -> Int32
 
+private func snapshotFlockRetry(_ fd: Int32, _ operation: Int32) -> Int32 {
+    while true {
+        let res = snapshotFlock(fd, operation)
+        if res == 0 || errno != EINTR {
+            return res
+        }
+    }
+}
+
+public enum ScanSnapshotStoreError: Error, LocalizedError, Sendable {
+    case lockFailed(Int32)
+    case corruptIndex(URL)
+
+    public var errorDescription: String? {
+        switch self {
+        case .lockFailed(let code):
+            return "Failed to acquire snapshot index lock (errno \(code))."
+        case .corruptIndex(let url):
+            return "Snapshot index at '\(url.path)' is unreadable or corrupted; refusing to overwrite existing snapshot records."
+        }
+    }
+}
+
 public struct SnapshotMetadata: Identifiable, Codable, Sendable, Equatable {
     public let id: UUID
     public let rootPath: String
@@ -128,9 +151,9 @@ public final class ScanSnapshotStore: @unchecked Sendable {
     public func listMetadata() -> [SnapshotMetadata] {
         lock.lock()
         defer { lock.unlock() }
-        return withFileLock(exclusive: false) {
+        return (try? withFileLock(exclusive: false) {
             readIndexLocked().sorted { $0.capturedAt > $1.capturedAt }
-        }
+        }) ?? []
     }
 
     @discardableResult
@@ -181,14 +204,13 @@ public final class ScanSnapshotStore: @unchecked Sendable {
             durationSeconds: scanResult.durationSeconds
         )
 
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
+        let encoder = Self.makeEncoder()
         let jsonData = try encoder.encode(payload)
         let compressed = try (jsonData as NSData).compressed(using: .lzfse) as Data
 
         return try withFileLock(exclusive: true) {
             try compressed.write(to: fileURL, options: [.atomic])
-            var index = readIndexLocked()
+            var index = try readIndexLockedForWrite()
             index.removeAll { $0.snapshotKey == metadata.snapshotKey }
             index.append(metadata)
             index.sort { $0.capturedAt > $1.capturedAt }
@@ -258,8 +280,7 @@ public final class ScanSnapshotStore: @unchecked Sendable {
         }
         let compressed = try Data(contentsOf: fileURL)
         let jsonData = try (compressed as NSData).decompressed(using: .lzfse) as Data
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        let decoder = Self.makeDecoder()
         let payload = try decoder.decode(CodableScanSnapshot.self, from: jsonData)
         let scanResult = ScanResult(
             rootNode: payload.rootNode.toDiskNode(),
@@ -276,38 +297,100 @@ public final class ScanSnapshotStore: @unchecked Sendable {
         return StoredScanSnapshot(metadata: payload.metadata, scanResult: scanResult)
     }
 
+    private static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .custom { date, enc in
+            var container = enc.singleValueContainer()
+            let fmt = ISO8601DateFormatter()
+            fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            try container.encode(fmt.string(from: date))
+        }
+        return encoder
+    }
+
+    private static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { dec in
+            let container = try dec.singleValueContainer()
+            let raw = try container.decode(String.self)
+            let frac = ISO8601DateFormatter()
+            frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = frac.date(from: raw) {
+                return date
+            }
+            let basic = ISO8601DateFormatter()
+            basic.formatOptions = [.withInternetDateTime]
+            if let date = basic.date(from: raw) {
+                return date
+            }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid ISO-8601 date string: \(raw)"
+            )
+        }
+        return decoder
+    }
+
     private func readIndexLocked() -> [SnapshotMetadata] {
-        guard FileManager.default.fileExists(atPath: indexURL.path),
-              let data = try? Data(contentsOf: indexURL)
-        else {
+        (try? readIndexLockedForWrite()) ?? []
+    }
+
+    private func readIndexLockedForWrite() throws -> [SnapshotMetadata] {
+        guard FileManager.default.fileExists(atPath: indexURL.path) else {
             return []
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([SnapshotMetadata].self, from: data)) ?? []
+        let data = try Data(contentsOf: indexURL)
+        if data.trimmingWhitespaceIsEmpty {
+            return []
+        }
+        let decoder = Self.makeDecoder()
+        if let decoded = try? decoder.decode([SnapshotMetadata].self, from: data) {
+            return decoded
+        }
+        // Attempt resilient per-entry decode before failing hard.
+        if let rawArray = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+            var recovered: [SnapshotMetadata] = []
+            for element in rawArray {
+                if let itemData = try? JSONSerialization.data(withJSONObject: element),
+                   let meta = try? decoder.decode(SnapshotMetadata.self, from: itemData)
+                {
+                    recovered.append(meta)
+                }
+            }
+            if !recovered.isEmpty || rawArray.isEmpty {
+                return recovered
+            }
+        }
+        throw ScanSnapshotStoreError.corruptIndex(indexURL)
     }
 
     private func writeIndexLocked(_ entries: [SnapshotMetadata]) throws {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
+        let encoder = Self.makeEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(entries)
         try data.write(to: indexURL, options: [.atomic])
     }
 
-    private func withFileLock<T>(exclusive: Bool, _ body: () throws -> T) rethrows -> T {
+    private func withFileLock<T>(exclusive: Bool, _ body: () throws -> T) throws -> T {
         if !exclusive && !FileManager.default.fileExists(atPath: directoryURL.path) {
             return try body()
         }
         let fd = Darwin.open(indexLockURL.path, O_CREAT | O_RDWR, 0o600)
         if fd < 0 {
+            if exclusive {
+                throw ScanSnapshotStoreError.lockFailed(errno)
+            }
             return try body()
         }
         defer {
-            _ = snapshotFlock(fd, LOCK_UN)
+            _ = snapshotFlockRetry(fd, LOCK_UN)
             Darwin.close(fd)
         }
-        _ = snapshotFlock(fd, exclusive ? LOCK_EX : LOCK_SH)
+        if snapshotFlockRetry(fd, exclusive ? LOCK_EX : LOCK_SH) != 0 {
+            if exclusive {
+                throw ScanSnapshotStoreError.lockFailed(errno)
+            }
+        }
         return try body()
     }
 
@@ -382,5 +465,19 @@ private struct CodableDiskNode: Codable {
             isShallowSummary: isShallowSummary ?? false,
             children: children.map { $0.toDiskNode() }
         )
+    }
+}
+
+private extension Data {
+    var trimmingWhitespaceIsEmpty: Bool {
+        for byte in self {
+            switch byte {
+            case 0x20, 0x09, 0x0A, 0x0D:
+                continue
+            default:
+                return false
+            }
+        }
+        return true
     }
 }

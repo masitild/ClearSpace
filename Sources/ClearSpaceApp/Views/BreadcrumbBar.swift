@@ -16,6 +16,7 @@ struct BreadcrumbBar: View {
             .controlSize(.small)
             .disabled(!viewModel.canNavigateUp)
             .help("Go up one folder (⌘↑)")
+            .accessibilityLabel("Go up one folder")
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {

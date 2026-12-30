@@ -48,6 +48,12 @@ enum TreemapLayoutTests {
 
             runner.expect(abs(sumArea - canvasArea) < 1.0)
         }
+
+        await runner.test("TreemapLayout: rejects non-finite bounds without NaN") {
+            let nodes = [makeNode("big", size: 1000)]
+            runner.expect(TreemapLayout.compute(nodes: nodes, bounds: (.infinity, 500)).isEmpty)
+            runner.expect(TreemapLayout.compute(nodes: nodes, bounds: (800, .nan)).isEmpty)
+        }
     }
 
     private static func makeNode(_ name: String, size: Int64) -> DiskNode {

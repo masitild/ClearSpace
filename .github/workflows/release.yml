@@ -36,13 +36,23 @@ jobs:
             fi
             RELEASE_VERSION="${TAG_VERSION}"
           elif [[ -n "${INPUT_VERSION}" ]]; then
-            RELEASE_VERSION="${INPUT_VERSION#v}"
+            REQUESTED_VERSION="${INPUT_VERSION#v}"
+            if [[ "${REQUESTED_VERSION}" != "${FILE_VERSION}" ]]; then
+              echo "ERROR: Requested version ${REQUESTED_VERSION} does not match VERSION (${FILE_VERSION})." >&2
+              exit 1
+            fi
+            RELEASE_VERSION="${REQUESTED_VERSION}"
           else
             RELEASE_VERSION="${FILE_VERSION}"
           fi
+          IS_PRERELEASE="false"
+          if [[ "${RELEASE_VERSION}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
           echo "version=${RELEASE_VERSION}" >> "${GITHUB_OUTPUT}"
           echo "tag=v${RELEASE_VERSION}" >> "${GITHUB_OUTPUT}"
-          echo "Resolved release version: ${RELEASE_VERSION} (tag v${RELEASE_VERSION})"
+          echo "prerelease=${IS_PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved release version: ${RELEASE_VERSION} (tag v${RELEASE_VERSION}, prerelease=${IS_PRERELEASE})"
 
       - name: Check toolchain
         run: |
@@ -96,14 +106,17 @@ jobs:
                 --password "${APPLE_APP_SPECIFIC_PASSWORD}" \
                 --keychain "${KEYCHAIN_PATH}"
               echo "notary_profile=clearspace-notary" >> "${GITHUB_OUTPUT}"
+              echo "notary_keychain=${KEYCHAIN_PATH}" >> "${GITHUB_OUTPUT}"
               echo "Configured Developer ID signing and notarization."
             else
               echo "notary_profile=" >> "${GITHUB_OUTPUT}"
+              echo "notary_keychain=" >> "${GITHUB_OUTPUT}"
               echo "Configured Developer ID signing (notarization secrets not set)."
             fi
           else
             echo "codesign_identity=-" >> "${GITHUB_OUTPUT}"
             echo "notary_profile=" >> "${GITHUB_OUTPUT}"
+            echo "notary_keychain=" >> "${GITHUB_OUTPUT}"
             echo "No Developer ID secrets set; using ad-hoc signing."
           fi
 
@@ -112,10 +125,14 @@ jobs:
           APP_VERSION: ${{ steps.meta.outputs.version }}
           CODESIGN_IDENTITY: ${{ steps.signing.outputs.codesign_identity }}
           NOTARY_PROFILE: ${{ steps.signing.outputs.notary_profile }}
+          NOTARY_KEYCHAIN: ${{ steps.signing.outputs.notary_keychain }}
         run: bash scripts/build_app.sh
 
       - name: Verify packaged artifacts & signature
         run: |
+          test -x build/ClearSpaceMCP
+          codesign --verify --deep --strict --verbose=2 build/ClearSpace.app
+          codesign --verify --strict --verbose=2 build/ClearSpaceMCP
           codesign -dvvv build/ClearSpace.app
           file build/ClearSpace.app/Contents/MacOS/ClearSpaceApp build/ClearSpaceMCP build/ClearSpace.app/Contents/Resources/AppIcon.icns
 
@@ -147,18 +164,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           APP_ARCHIVE: ${{ steps.pkg.outputs.app_archive }}
           MCP_ARCHIVE: ${{ steps.pkg.outputs.mcp_archive }}
         run: |
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${APP_ARCHIVE}" "${MCP_ARCHIVE}" dist/SHA256SUMS.txt --clobber
           else
+            extra_flags=()
+            if [[ "${IS_PRERELEASE}" == "true" ]]; then
+              extra_flags+=(--prerelease)
+            fi
             gh release create "${TAG}" "${APP_ARCHIVE}" "${MCP_ARCHIVE}" dist/SHA256SUMS.txt \
               --title "ClearSpace ${TAG}" \
-              --generate-notes
+              --generate-notes \
+              "${extra_flags[@]}"
           fi
 
       - name: Update Homebrew Tap (optional)
+        if: ${{ steps.meta.outputs.prerelease != 'true' }}
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAP_REPO: masitild/homebrew-tap
@@ -188,30 +212,33 @@ jobs:
 
           cask_path = tap / "Casks" / "clearspace.rb"
           cask = cask_path.read_text(encoding="utf-8")
-          cask = re.sub(r'version\s+"[^"]+"', f'version "{ver}"', cask)
-          cask = re.sub(r'sha256\s+(?::no_check|"[^"]+")', f'sha256 "{app_sha}"', cask)
+          cask = re.sub(r'^([ \t]*)version[ \t]+"[^"]+"', rf'\1version "{ver}"', cask, count=1, flags=re.MULTILINE)
+          cask = re.sub(r'^([ \t]*)sha256[ \t]+(?::no_check|"[^"]+")', rf'\1sha256 "{app_sha}"', cask, count=1, flags=re.MULTILINE)
           cask_path.write_text(cask, encoding="utf-8")
 
           formula_path = tap / "Formula" / "clearspace.rb"
           formula = formula_path.read_text(encoding="utf-8")
-          formula = re.sub(r'version\s+"[^"]+"', f'version "{ver}"', formula)
+          formula = re.sub(r'^([ \t]*)version[ \t]+"[^"]+"', rf'\1version "{ver}"', formula, count=1, flags=re.MULTILINE)
           formula = re.sub(
-              r'ClearSpaceMCP-[0-9.]+-macos-arm64\.tar\.gz',
+              r'ClearSpaceMCP-[0-9A-Za-z._-]+-macos-arm64\.tar\.gz',
               f'ClearSpaceMCP-{ver}-macos-arm64.tar.gz',
               formula,
           )
           formula = re.sub(
-              r'releases/download/v[0-9.]+/',
+              r'releases/download/v[0-9A-Za-z._-]+/',
               f'releases/download/v{ver}/',
               formula,
           )
-          if re.search(r'#?\s*sha256\s+"[^"]+"', formula):
-              formula = re.sub(r'#?\s*sha256\s+"[^"]+"', f'sha256 "{mcp_sha}"', formula, count=1)
+          sha_pattern = r'^([ \t]*)#?[ \t]*sha256[ \t]+"[^"]+"'
+          if re.search(sha_pattern, formula, flags=re.MULTILINE):
+              formula = re.sub(sha_pattern, rf'\1sha256 "{mcp_sha}"', formula, count=1, flags=re.MULTILINE)
           else:
-              formula = formula.replace(
-                  f'version "{ver}"',
-                  f'version "{ver}"\n  sha256 "{mcp_sha}"',
-                  1,
+              formula = re.sub(
+                  rf'^([ \t]*)version[ \t]+"{re.escape(ver)}"',
+                  rf'\1version "{ver}"\n\1sha256 "{mcp_sha}"',
+                  formula,
+                  count=1,
+                  flags=re.MULTILINE,
               )
           formula_path.write_text(formula, encoding="utf-8")
           PY

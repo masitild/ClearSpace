@@ -30,6 +30,7 @@ struct ClearSpaceApp: App {
                     viewModel.chooseCustomFolder()
                 }
                 .keyboardShortcut("o", modifiers: [.command])
+                .disabled(viewModel.isExecutingTrash)
 
                 Button("Scan Big Unneeded Hotspots") {
                     viewModel.startHotspotsScan()
@@ -40,7 +41,7 @@ struct ClearSpaceApp: App {
                 Button("Quick Scan (Upper Folders)") {
                     viewModel.startQuickScanAll()
                 }
-                .keyboardShortcut("q", modifiers: [.command, .shift])
+                .keyboardShortcut("k", modifiers: [.command, .shift])
                 .disabled(viewModel.isAnyScanRunning)
 
                 Button("Scan All (Full Mac + Duplicates)") {
@@ -110,12 +111,14 @@ struct ClearSpaceApp: App {
                     viewModel.isSafetySheetPresented = true
                 }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(viewModel.isExecutingTrash)
 
                 Button("Check Folder Access…") {
                     viewModel.isAccessSheetPresented = true
                     viewModel.refreshAccessStatus()
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(viewModel.isExecutingTrash)
 
                 Button("Toggle Inspector") {
                     viewModel.isInspectorVisible.toggle()

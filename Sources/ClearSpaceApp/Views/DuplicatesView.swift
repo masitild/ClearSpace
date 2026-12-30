@@ -4,6 +4,7 @@ import SwiftUI
 struct DuplicatesView: View {
     @Bindable var viewModel: DiskExplorerViewModel
     @State private var expandedGroupIDs: Set<UUID> = []
+    @State private var collapsedGroupIDs: Set<UUID> = []
 
     private let thresholdOptions: [(label: String, bytes: Int64)] = [
         ("≥ 100 KB", 100_000),
@@ -44,7 +45,7 @@ struct DuplicatesView: View {
                         )
                         .padding(.top, 30)
                     } else {
-                        VStack(spacing: 12) {
+                        LazyVStack(spacing: 12) {
                             ForEach(report.groups) { group in
                                 duplicateGroupCard(group)
                             }
@@ -68,6 +69,10 @@ struct DuplicatesView: View {
             .padding(20)
         }
         .background(Color(nsColor: .underPageBackgroundColor))
+        .onChange(of: viewModel.duplicateReport?.groups.map(\.id)) { _, _ in
+            expandedGroupIDs.removeAll()
+            collapsedGroupIDs.removeAll()
+        }
     }
 
     private var headerControlsCard: some View {
@@ -195,14 +200,25 @@ struct DuplicatesView: View {
     }
 
     private func duplicateGroupCard(_ group: DuplicateGroup) -> some View {
-        let isExpanded = expandedGroupIDs.contains(group.id) || (viewModel.duplicateReport?.groups.count ?? 0) <= 10
+        let defaultExpanded = (viewModel.duplicateReport?.groups.count ?? 0) <= 10
+        let isExpanded = defaultExpanded
+            ? !collapsedGroupIDs.contains(group.id)
+            : expandedGroupIDs.contains(group.id)
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Button {
-                    if expandedGroupIDs.contains(group.id) {
-                        expandedGroupIDs.remove(group.id)
+                    if defaultExpanded {
+                        if collapsedGroupIDs.contains(group.id) {
+                            collapsedGroupIDs.remove(group.id)
+                        } else {
+                            collapsedGroupIDs.insert(group.id)
+                        }
                     } else {
-                        expandedGroupIDs.insert(group.id)
+                        if expandedGroupIDs.contains(group.id) {
+                            expandedGroupIDs.remove(group.id)
+                        } else {
+                            expandedGroupIDs.insert(group.id)
+                        }
                     }
                 } label: {
                     HStack(spacing: 10) {
@@ -318,8 +334,15 @@ struct DuplicatesView: View {
 
                             if viewModel.isCleanupModeUnlocked {
                                 let protected = viewModel.safetyGuard.isProtectedPath(node.url)
+                                let keptPeer = group.files.first(where: { $0.id != node.id })
                                 Button {
-                                    viewModel.requestMoveToTrash(nodes: [node], title: "Move \(node.name) to Trash")
+                                    viewModel.requestMoveToTrash(
+                                        nodes: [node],
+                                        title: "Move \(node.name) to Trash",
+                                        keepConstraint: keptPeer.map {
+                                            DuplicateKeepConstraint(keptURL: $0.url, expectedSHA256: group.sha256)
+                                        }
+                                    )
                                 } label: {
                                     Label("Trash…", systemImage: "trash")
                                         .font(.caption)

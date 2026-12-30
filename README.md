@@ -27,7 +27,7 @@
 - **Duplicate File Detection (Exact SHA-256)**: 3-stage read-only detector (exact size + hardlink inode deduplication → partial head/tail hash → full streaming `CryptoKit.SHA256`) available in both the GUI **Duplicates** tab (`⌘5`) and MCP (`find_duplicate_files`).
 - **Persistent Scan Snapshots**: Compressed LZFSE snapshots stored under `~/Library/Application Support/ClearSpace/snapshots/` (keyed by folder, depth, and cloud setting) so reopening the app loads instantly off the main thread. `ClearSpaceMCP` uses its own isolated `mcp-snapshots/` store by default with configurable freshness expiry; set `CLEARSPACE_MCP_SHARE_APP_SNAPSHOTS=1` to opt into sharing GUI app snapshots.
 - **Hotspots First (`⌘⇧H`) & Pre-Scan Access Check (`⌘⇧P`)**: Instantly scan the folders where big unneeded files usually hide (`Downloads`, `~/Library/Caches`, Xcode `DerivedData`/`Archives`, Simulator caches, `~/.cache`, `~/.npm/_cacache`, `~/Library/Logs`, Crash Reports, Trash, iOS backups) and pre-approve macOS folder permissions in one sheet before scanning.
-- **Quick Scan (`⌘⇧Q`) & Scan All (`⌘⇧A`)**: Choose **Quick Scan** for a fast upper-folder overview (2–4 levels deep, with exact subtree sizes summed rapidly via POSIX) or **Scan All** for a full deep scan + snapshot + duplicate detection.
+- **Quick Scan (`⌘⇧K`) & Scan All (`⌘⇧A`)**: Choose **Quick Scan** for a fast upper-folder overview (2–4 levels deep, with exact subtree sizes summed rapidly via POSIX) or **Scan All** for a full deep scan + snapshot + duplicate detection.
 - **Exclude Cloud Drives (On by Default)**: Automatically skips cloud-sync folders (iCloud Drive / `Mobile Documents`, `CloudStorage`, Google Drive, OneDrive, Dropbox, Box, MEGA, Nextcloud, etc.) and un-downloaded iCloud placeholders, with a toggle right in the sidebar, welcome screen, and MCP tools (`exclude_cloud_drives`).
 - **Accessibility & macOS Design**: Labeled toolbar and tab icons, full VoiceOver labels/values/traits/actions across treemap tiles, charts, lists, and sidebar controls, **Differentiate Without Color** checkmarks on selected filters, **Reduce Motion** support, and reliable `Reveal in Finder` with parent-folder fallback for stale snapshots.
 - **Read-Only MCP Server (`ClearSpaceMCP`)**: Query your disk space directly from Antigravity, Claude Desktop, or other MCP-compatible LLMs using 9 `readOnlyHint: true` tools and the bundled `.agents/skills/clearspace-disk-advisor/SKILL.md` skill.
@@ -91,7 +91,7 @@ make test
 | Shortcut | Action |
 | :--- | :--- |
 | `⌘⇧H` | Scan Big Unneeded Hotspots First |
-| `⌘⇧Q` | Quick Scan Mac (Upper Folder Levels) |
+| `⌘⇧K` | Quick Scan Mac (Upper Folder Levels) |
 | `⌘⇧A` | Scan All (Full Mac + Duplicates) |
 | `⌘O` | Open Folder to Scan |
 | `⌘R` | Rescan Current Location |
@@ -115,8 +115,8 @@ make test
 ## Roadmap
 
 - **Completed (Phase 2)**: Opt-in session-only **Cleanup Mode (Move to Trash)** gated by `SafetyGuard` + `SafeTrashExecutor`, with explicit **`WILL DELETE / WILL MOVE TO TRASH`** confirmation modal listing exact paths, item count, and total size.
-- **Completed (Release Automation)**: GitHub Release workflow (`.github/workflows/release.yml`) with optional Developer ID signing/notarization, plus Homebrew Cask/Formula tap templates (`packaging/homebrew/`).
-- **Next**: Tag `v0.4.1`, create `masitild/homebrew-tap`, and optionally configure Apple Developer ID signing secrets.
+- **Completed (Release Automation & v0.4.2 Hardening)**: GitHub Release workflow (`.github/workflows/release.yml`) with optional Developer ID signing/notarization, Homebrew Cask/Formula tap templates (`packaging/homebrew/`), and 6-specialist code review hardening across safety, scanner, SwiftUI concurrency, accessibility, and MCP JSON-RPC validation.
+- **Next**: Optional Apple Developer ID signing/notarization secrets, incremental `FSEvents` tree pruning after Move to Trash, and multi-select batching in the File List.
 
 ## License
 

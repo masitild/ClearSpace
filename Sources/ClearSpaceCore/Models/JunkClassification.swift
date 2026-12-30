@@ -86,6 +86,13 @@ public struct JunkClassifier {
         "deriveddata", "__pycache__", ".pytest_cache", ".mypy_cache",
     ]
 
+    private static let reverseDNSContainerParents: Set<String> = [
+        "caches", "logs", "containers", "crashreporter", "diagnosticreports",
+    ]
+    private static let reverseDNSSuffixExtensions: Set<String> = [
+        "app", "appex", "plugin", "bundle", "framework", "xpc",
+    ]
+
     private static func isInsideOrIsPackage(components: [String], isDirectory: Bool) -> Bool {
         let ancestorCount = isDirectory ? components.count : max(0, components.count - 1)
         for index in 0..<ancestorCount {
@@ -93,12 +100,12 @@ public struct JunkClassifier {
             if let dot = component.lastIndex(of: ".") {
                 let ext = String(component[component.index(after: dot)...])
                 if packageExtensions.contains(ext) {
-                    // Cache/log folders are frequently named after reverse-DNS bundle IDs (e.g. `com.app`).
-                    // Real `.app` bundles contain `Contents/` (and DiskScanner also passes `insidePackage: true`).
-                    if ext == "app", index > 0 {
+                    // Cache/log/container folders are frequently named after reverse-DNS bundle IDs
+                    // (e.g. `com.vendor.app`, `com.vendor.widget.appex`). Real bundles contain `Contents/` or `Versions/`.
+                    if reverseDNSSuffixExtensions.contains(ext), index > 0 {
                         let parent = components[index - 1]
                         let next = (index + 1 < components.count) ? components[index + 1] : ""
-                        if (parent == "caches" || parent == "logs") && next != "contents" {
+                        if reverseDNSContainerParents.contains(parent) && next != "contents" && next != "versions" {
                             continue
                         }
                     }
@@ -145,21 +152,23 @@ public struct JunkClassifier {
         let fileName = url.lastPathComponent.lowercased()
         let ext = url.pathExtension.lowercased()
 
-        // Never classify core OS paths, macOS bundles, or files inside bundles as junk.
+        // Never classify core OS paths as junk.
         for prefix in protectedPrefixes where pathLower.hasPrefix(prefix) {
             return nil
         }
-        if isInsideOrIsPackage(components: components, isDirectory: isDirectory) {
-            return nil
-        }
 
-        // 1. Trash items
+        // 1. Trash items (checked before package exclusion so trashed .app bundles are classified under .trash).
         if components.contains(".trash") && fileName != ".trash" {
             return JunkClassification(
                 category: .trash,
                 safety: .reviewRecommended,
                 reason: "Item sitting in Trash waiting to be emptied"
             )
+        }
+
+        // Never classify macOS bundles or files inside bundles as junk.
+        if isInsideOrIsPackage(components: components, isDirectory: isDirectory) {
+            return nil
         }
 
         // 2. Developer & build artifacts (whole directory or nested cache)
@@ -231,6 +240,23 @@ public struct JunkClassifier {
                 category: .developerArtifacts,
                 safety: .highConfidenceSafe,
                 reason: "Regenerable Gradle dependency cache"
+            )
+        }
+        if pathLower.contains("/node_modules/") {
+            return JunkClassification(
+                category: .developerArtifacts,
+                safety: .reviewRecommended,
+                reason: "Reinstallable Node.js package dependency (inside node_modules)"
+            )
+        }
+        if pathLower.contains("/__pycache__/")
+            || pathLower.contains("/.pytest_cache/")
+            || pathLower.contains("/.mypy_cache/")
+        {
+            return JunkClassification(
+                category: .developerArtifacts,
+                safety: .highConfidenceSafe,
+                reason: "Regenerable Python bytecode or tool cache"
             )
         }
 

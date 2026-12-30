@@ -55,8 +55,11 @@ class TestDeletionGuard(unittest.TestCase):
             "df -h /",
             "mkdir -p build/ClearSpace.app/Contents/MacOS",
             "python3 -m unittest discover -s tests -v",
+            "python3 tests/test_deletion_guard.py",
             "grep -r rm src",
             'git grep -n "rm -rf" tests/',
+            'git commit -m "clean up comments"',
+            "git checkout -b clean-refactor",
         ]
         for cmd in safe_cmds:
             with self.subTest(cmd=cmd):
@@ -66,8 +69,13 @@ class TestDeletionGuard(unittest.TestCase):
     def test_destructive_commands_require_explicit_permission(self) -> None:
         destructive_cmds = [
             "rm file.txt",
-            "rm -rf /tmp/test",
+            " rm -rf /tmp/test",
             r"\rm -rf x",
+            "for f in *.txt; do rm \"$f\"; done",
+            "FOO=1 rm -rf /tmp/x",
+            "bash -e -c 'rm -rf ~/x'",
+            "find . | xargs -I{} rm {}",
+            "mv .agents/hooks /tmp/bak",
             "bash -c 'rm -rf ~/x'",
             'sh -c "unlink foo"',
             "eval 'rm -rf temp'",
@@ -132,6 +140,27 @@ class TestDeletionGuard(unittest.TestCase):
         )
         self.assertEqual(edit_res["decision"], "force_ask")
         self.assertIn("WILL DELETE", edit_res["reason"])
+
+        # Permanent deletion APIs must be blocked even inside Sources/ClearSpaceCore/Safety/.
+        executor_path = "/workspace/ClearSpace/Sources/ClearSpaceCore/Safety/SafeTrashExecutor.swift"
+        exec_perm = deletion_guard.evaluate_hook_payload(
+            make_edit_payload(executor_path, "try FileManager.default.removeItem(at: url)")
+        )
+        self.assertEqual(exec_perm["decision"], "force_ask")
+
+        # trashItem( is allowed ONLY in SafeTrashExecutor.swift, NOT in SafetyGuard.swift.
+        guard_path = "/workspace/ClearSpace/Sources/ClearSpaceCore/Safety/SafetyGuard.swift"
+        guard_trash = deletion_guard.evaluate_hook_payload(
+            make_edit_payload(guard_path, "try FileManager.default.trashItem(at: url, resultingItemURL: nil)")
+        )
+        self.assertEqual(guard_trash["decision"], "force_ask")
+
+        # Case-insensitive path check for APFS.
+        upper_path = "/workspace/ClearSpace/sources/ClearSpaceApp/Cleaner.swift"
+        upper_res = deletion_guard.evaluate_hook_payload(
+            make_write_payload(upper_path, "unlink(path)")
+        )
+        self.assertEqual(upper_res["decision"], "force_ask")
 
     def test_safe_swift_source_allowed(self) -> None:
         path = "/workspace/ClearSpace/Sources/ClearSpaceCore/Scanner/DiskScanner.swift"

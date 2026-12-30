@@ -33,6 +33,20 @@ enum WorkspaceViewMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum ActiveSheet: Identifiable {
+    case safety
+    case access
+    case trash(PendingTrashBatch)
+
+    var id: String {
+        switch self {
+        case .safety: return "safety"
+        case .access: return "access"
+        case .trash(let batch): return "trash-\(batch.id.uuidString)"
+        }
+    }
+}
+
 struct QuickLocation: Identifiable, Hashable {
     let id: String
     let title: String
@@ -62,6 +76,7 @@ final class DiskExplorerViewModel {
 
     var isScanning: Bool = false
     var isLoadingSnapshot: Bool = false
+    var activeScanTargetName: String?
     var scanProgress: ScanProgress = ScanProgress()
     var scanError: String?
     var inaccessiblePaths: [URL] = []
@@ -78,12 +93,50 @@ final class DiskExplorerViewModel {
     // UI state
     var activeViewMode: WorkspaceViewMode = .treemap
     var isInspectorVisible: Bool = true
-    var isSafetySheetPresented: Bool = false
-    var isAccessSheetPresented: Bool = false
+    var activeSheet: ActiveSheet?
+    var isSafetySheetPresented: Bool {
+        get {
+            if case .safety = activeSheet { return true }
+            return false
+        }
+        set {
+            if newValue {
+                activeSheet = .safety
+            } else if case .safety = activeSheet {
+                activeSheet = nil
+            }
+        }
+    }
+    var isAccessSheetPresented: Bool {
+        get {
+            if case .access = activeSheet { return true }
+            return false
+        }
+        set {
+            if newValue {
+                activeSheet = .access
+            } else if case .access = activeSheet {
+                activeSheet = nil
+            }
+        }
+    }
     var accessItems: [FolderAccessItem] = []
     var isHotspotsScan: Bool = false
     var isCleanupModeUnlocked: Bool = false
-    var pendingTrashBatch: PendingTrashBatch?
+    var pendingTrashBatch: PendingTrashBatch? {
+        get {
+            if case .trash(let batch) = activeSheet { return batch }
+            return nil
+        }
+        set {
+            if let batch = newValue {
+                activeSheet = .trash(batch)
+            } else if case .trash = activeSheet {
+                activeSheet = nil
+            }
+        }
+    }
+    var isPreparingTrash: Bool = false
     var isExecutingTrash: Bool = false
     var statusToast: String?
 
@@ -99,7 +152,8 @@ final class DiskExplorerViewModel {
     var criteria: FilterCriteria = FilterCriteria() {
         didSet {
             if criteria != oldValue {
-                recomputeFilteredItems()
+                let isSearchChange = criteria.searchQuery != oldValue.searchQuery
+                scheduleRecomputeFilteredItems(debounced: isSearchChange)
             }
         }
     }
@@ -122,8 +176,12 @@ final class DiskExplorerViewModel {
     private var scanTask: Task<Void, Never>?
     private var duplicateTask: Task<Void, Never>?
     private var snapshotLoadTask: Task<Void, Never>?
+    private var trashPreflightTask: Task<Void, Never>?
+    private var filterTask: Task<Void, Never>?
     private var scanGeneration: UInt64 = 0
     private var duplicateGeneration: UInt64 = 0
+    private var trashPreflightGeneration: UInt64 = 0
+    private var filterGeneration: UInt64 = 0
 
     init() {
         let home = URL(fileURLWithPath: NSHomeDirectory())
@@ -179,21 +237,31 @@ final class DiskExplorerViewModel {
             ),
         ]
 
-        // Load saved snapshot metadata and the most recent snapshot asynchronously off the main thread.
+        // Load saved snapshot metadata (never dropped on cancel) and the most recent snapshot off the main thread.
         let storeRef = self.snapshotStore
         self.isLoadingSnapshot = true
         self.snapshotLoadTask = Task { [weak self] in
-            let loaded = await Task.detached(priority: .userInitiated) {
-                let list = storeRef.listMetadata()
-                let recent = try? storeRef.loadMostRecent()
-                return (list, recent)
+            let list = await Task.detached(priority: .userInitiated) {
+                storeRef.listMetadata()
             }.value
-            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                self?.savedSnapshots = list
+            }
+            guard !Task.isCancelled else {
+                await MainActor.run { self?.isLoadingSnapshot = false }
+                return
+            }
+            let recent = await Task.detached(priority: .userInitiated) {
+                try? storeRef.loadMostRecent()
+            }.value
+            guard !Task.isCancelled else {
+                await MainActor.run { self?.isLoadingSnapshot = false }
+                return
+            }
             await MainActor.run {
                 guard let self else { return }
                 self.isLoadingSnapshot = false
-                self.savedSnapshots = loaded.0
-                if self.rootNode == nil && !self.isScanning, let recent = loaded.1 {
+                if self.rootNode == nil && !self.isScanning, let recent {
                     self.applyScanResult(
                         recent.scanResult,
                         capturedAt: recent.metadata.capturedAt,
@@ -317,14 +385,8 @@ final class DiskExplorerViewModel {
         isLoadingSnapshot = false
         let generation = scanGeneration
         let homeURL = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL
-        lastScanURL = homeURL
         scanError = nil
-        inaccessiblePaths = []
-        skippedPermissionCount = 0
-        excludedCloudDriveCount = 0
-        excludedCloudDrivePaths = []
-        activeScanMaxDepth = nil
-        isHotspotsScan = true
+        activeScanTargetName = "Big Unneeded Hotspots"
         scanProgress = ScanProgress(currentPath: "Big Unneeded Hotspots")
         isScanning = true
         refreshVolumeInfo()
@@ -351,6 +413,7 @@ final class DiskExplorerViewModel {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard let self, self.scanGeneration == generation else { return }
+                    self.lastScanURL = homeURL
                     // Do not overwrite the full Home Folder snapshot with a virtual Hotspots scan.
                     self.applyScanResult(result, capturedAt: Date(), fromSnapshot: false, hotspots: true)
                 }
@@ -358,11 +421,13 @@ final class DiskExplorerViewModel {
                 await MainActor.run {
                     guard let self, self.scanGeneration == generation else { return }
                     self.isScanning = false
+                    self.activeScanTargetName = nil
                 }
             } catch {
                 await MainActor.run {
                     guard let self, self.scanGeneration == generation else { return }
                     self.isScanning = false
+                    self.activeScanTargetName = nil
                     self.scanError = error.localizedDescription
                 }
             }
@@ -393,13 +458,8 @@ final class DiskExplorerViewModel {
         isLoadingSnapshot = false
         let generation = scanGeneration
         let standardized = url.standardizedFileURL
-        lastScanURL = standardized
         scanError = nil
-        inaccessiblePaths = []
-        skippedPermissionCount = 0
-        excludedCloudDriveCount = 0
-        excludedCloudDrivePaths = []
-        activeScanMaxDepth = maxDepth
+        activeScanTargetName = standardized.lastPathComponent.isEmpty ? standardized.path : standardized.lastPathComponent
         scanProgress = ScanProgress(currentPath: standardized.path)
         isScanning = true
         refreshVolumeInfo()
@@ -428,7 +488,8 @@ final class DiskExplorerViewModel {
                 let capturedAt = Date()
                 await MainActor.run {
                     guard let self, self.scanGeneration == generation else { return }
-                    self.applyScanResult(result, capturedAt: capturedAt, fromSnapshot: false)
+                    self.lastScanURL = standardized
+                    self.applyScanResult(result, capturedAt: capturedAt, fromSnapshot: false, hotspots: false)
                     if runDuplicatesAfter {
                         self.startDuplicateScan()
                     }
@@ -446,11 +507,13 @@ final class DiskExplorerViewModel {
                 await MainActor.run {
                     guard let self, self.scanGeneration == generation else { return }
                     self.isScanning = false
+                    self.activeScanTargetName = nil
                 }
             } catch {
                 await MainActor.run {
                     guard let self, self.scanGeneration == generation else { return }
                     self.isScanning = false
+                    self.activeScanTargetName = nil
                     self.scanError = error.localizedDescription
                 }
             }
@@ -462,6 +525,7 @@ final class DiskExplorerViewModel {
         scanTask?.cancel()
         scanTask = nil
         isScanning = false
+        activeScanTargetName = nil
     }
 
     func startDuplicateScan() {
@@ -529,8 +593,12 @@ final class DiskExplorerViewModel {
     }
 
     func rescanCurrentRoot() {
+        if isHotspotsScan {
+            startHotspotsScan()
+            return
+        }
         guard let url = lastScanURL ?? rootNode?.url else { return }
-        startScan(url: url)
+        startScan(url: url, maxDepth: activeScanMaxDepth, runDuplicatesAfter: false)
     }
 
     func chooseCustomFolder() {
@@ -548,6 +616,7 @@ final class DiskExplorerViewModel {
 
     private func applyScanResult(_ result: ScanResult, capturedAt: Date, fromSnapshot: Bool, hotspots: Bool = false) {
         self.cancelDuplicateScan()
+        self.cancelTrashPreflight()
         self.duplicateReport = nil
         self.duplicateError = nil
         self.duplicateProgress = DuplicateScanProgress()
@@ -565,6 +634,7 @@ final class DiskExplorerViewModel {
         self.activeSnapshotDate = capturedAt
         self.isRestoredFromSnapshot = fromSnapshot
         self.isScanning = false
+        self.activeScanTargetName = nil
         self.refreshVolumeInfo()
         self.recomputeFolderBreakdowns()
         self.recomputeFilteredItems()
@@ -580,6 +650,9 @@ final class DiskExplorerViewModel {
             startScan(url: node.url, maxDepth: nil, runDuplicatesAfter: false)
             return
         }
+        cancelDuplicateScan()
+        duplicateReport = nil
+        duplicateError = nil
         if let existingIndex = navigationStack.firstIndex(where: { $0.id == node.id }) {
             navigationStack = Array(navigationStack.prefix(existingIndex + 1))
         } else {
@@ -593,6 +666,9 @@ final class DiskExplorerViewModel {
 
     func navigateUp() {
         guard navigationStack.count > 1 else { return }
+        cancelDuplicateScan()
+        duplicateReport = nil
+        duplicateError = nil
         navigationStack.removeLast()
         currentFolder = navigationStack.last
         selectedNode = currentFolder?.children.first
@@ -602,6 +678,9 @@ final class DiskExplorerViewModel {
 
     func navigateToBreadcrumb(index: Int) {
         guard navigationStack.indices.contains(index) else { return }
+        cancelDuplicateScan()
+        duplicateReport = nil
+        duplicateError = nil
         navigationStack = Array(navigationStack.prefix(index + 1))
         currentFolder = navigationStack.last
         selectedNode = currentFolder?.children.first
@@ -670,16 +749,16 @@ final class DiskExplorerViewModel {
                         self.showToast("Revealed in Finder")
                     }
                 case .openDirectoryDirectly(let url, let reason):
-                    self.openDirectoryInFinder(url)
+                    let message: String
                     switch reason {
                     case .hiddenDirectory:
-                        self.showToast("Opened hidden folder in Finder")
+                        message = "Opened hidden folder in Finder"
                     case .volumeRoot:
-                        self.showToast("Opened volume in Finder")
+                        message = "Opened volume in Finder"
                     }
+                    self.openDirectoryInFinder(url, successToast: message)
                 case .openExistingParent(let url):
-                    self.openDirectoryInFinder(url)
-                    self.showToast("Item no longer exists — opened parent folder in Finder")
+                    self.openDirectoryInFinder(url, successToast: "Item no longer exists — opened parent folder in Finder")
                 }
             }
         }
@@ -700,10 +779,20 @@ final class DiskExplorerViewModel {
         showToast("Cleanup Mode unlocked (Move to Trash only — resets on restart)")
     }
 
+    private func cancelTrashPreflight() {
+        trashPreflightGeneration &+= 1
+        trashPreflightTask?.cancel()
+        trashPreflightTask = nil
+        isPreparingTrash = false
+    }
+
     func lockReadOnlyMode() {
+        cancelTrashPreflight()
         safetyGuard.lockReadOnlyMode()
         isCleanupModeUnlocked = false
-        pendingTrashBatch = nil
+        if !isExecutingTrash {
+            pendingTrashBatch = nil
+        }
         showToast("Locked back to Read-Only Safe Mode")
     }
 
@@ -717,17 +806,21 @@ final class DiskExplorerViewModel {
             isSafetySheetPresented = true
             return
         }
+        guard !isExecutingTrash, activeSheet == nil else {
+            return
+        }
 
         // Deduplicate by standardized path and filter out protected system/root paths.
         var seenPaths = Set<String>()
         var eligible: [DiskNode] = []
         var skippedProtected = 0
-        let keepPath = keepConstraint?.keptURL.standardizedFileURL.path
+        let keepPath = keepConstraint?.keptURL.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
 
         for node in nodes {
             let path = node.url.standardizedFileURL.path
+            let resolvedLower = node.url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
             guard seenPaths.insert(path).inserted else { continue }
-            if let keepPath, path == keepPath {
+            if let keepPath, (resolvedLower == keepPath || keepPath.hasPrefix(resolvedLower + "/")) {
                 showToast("Blocked: refusing to trash the designated kept duplicate copy")
                 return
             }
@@ -743,6 +836,10 @@ final class DiskExplorerViewModel {
             return
         }
 
+        cancelTrashPreflight()
+        let generation = trashPreflightGeneration
+        isPreparingTrash = true
+
         let targetURLs = eligible.map(\.url)
         let eligibleCopy = eligible
         let totalBytes = eligibleCopy.reduce(Int64(0)) { $0 + $1.allocatedSize }
@@ -750,8 +847,8 @@ final class DiskExplorerViewModel {
         let disclosure = "This action WILL DELETE from current location and WILL MOVE TO TRASH \(eligibleCopy.count) item(s) totaling \(formattedTotal)."
         let skippedCount = skippedProtected
 
-        Task { [weak self] in
-            let checkError: String? = await Task.detached(priority: .userInitiated) {
+        trashPreflightTask = Task { [weak self] in
+            let detached = Task.detached(priority: .userInitiated) { () -> String? in
                 if let keep = keepConstraint {
                     let verified = (try? DuplicateDetector.verifyKeptCopy(keep)) == true
                     if !verified {
@@ -759,15 +856,25 @@ final class DiskExplorerViewModel {
                     }
                 }
                 for url in targetURLs {
+                    if Task.isCancelled { return nil }
                     if let cloudItem = CloudDriveClassifier.firstCloudItem(in: url) {
                         return "Blocked: contains synced cloud folder/files (\(cloudItem.lastPathComponent))"
                     }
                 }
                 return nil
-            }.value
+            }
+            let checkError = await withTaskCancellationHandler {
+                await detached.value
+            } onCancel: {
+                detached.cancel()
+            }
 
             await MainActor.run {
-                guard let self else { return }
+                guard let self, self.trashPreflightGeneration == generation else { return }
+                self.isPreparingTrash = false
+                guard self.isCleanupModeUnlocked, !self.isExecutingTrash, self.activeSheet == nil else {
+                    return
+                }
                 if let checkError {
                     if checkError == "__STALE_DUPLICATE__" {
                         self.cancelDuplicateScan()
@@ -790,8 +897,12 @@ final class DiskExplorerViewModel {
         }
     }
 
-    func confirmAndExecutePendingTrash() {
+    func confirmAndExecutePendingTrash(expectedBatchID: UUID? = nil) {
         guard let batch = pendingTrashBatch, !isExecutingTrash else { return }
+        if let expectedBatchID, batch.id != expectedBatchID {
+            showToast("Blocked: confirmation batch changed — please review items again")
+            return
+        }
         isExecutingTrash = true
 
         // Immediately invalidate duplicate results so stale groups can never be acted on again (CS-02).
@@ -828,6 +939,10 @@ final class DiskExplorerViewModel {
 
                 switch outcome {
                 case .success(let result):
+                    let trashedPaths = Set(result.succeeded.map { $0.originalURL.standardizedFileURL.path })
+                    if let sel = self.selectedNode, trashedPaths.contains(sel.url.standardizedFileURL.path) {
+                        self.selectedNode = nil
+                    }
                     let count = result.succeeded.count
                     let bytesStr = ByteFormatting.string(from: result.totalReclaimedBytes)
                     if result.failed.isEmpty {
@@ -836,11 +951,7 @@ final class DiskExplorerViewModel {
                         self.showToast("Moved \(count) to Trash; \(result.failed.count) failed (see Safety Audit Log)")
                     }
                     if count > 0 {
-                        if self.isHotspotsScan {
-                            self.startHotspotsScan()
-                        } else {
-                            self.rescanCurrentRoot()
-                        }
+                        self.rescanCurrentRoot()
                     }
                 case .failure(let error):
                     self.showToast(error.localizedDescription)
@@ -871,13 +982,23 @@ final class DiskExplorerViewModel {
         }
     }
 
-    private func openDirectoryInFinder(_ directoryURL: URL) {
+    private func openDirectoryInFinder(_ directoryURL: URL, successToast: String) {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
+        let completion: @Sendable (NSRunningApplication?, Error?) -> Void = { [weak self] _, error in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let error {
+                    self.showToast("Could not open folder in Finder: \(error.localizedDescription)")
+                } else {
+                    self.showToast(successToast)
+                }
+            }
+        }
         if let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder") {
-            NSWorkspace.shared.open([directoryURL], withApplicationAt: finderURL, configuration: config) { _, _ in }
+            NSWorkspace.shared.open([directoryURL], withApplicationAt: finderURL, configuration: config, completionHandler: completion)
         } else {
-            NSWorkspace.shared.open(directoryURL, configuration: config) { _, _ in }
+            NSWorkspace.shared.open(directoryURL, configuration: config, completionHandler: completion)
         }
     }
 
@@ -893,7 +1014,39 @@ final class DiskExplorerViewModel {
         junkSummary = NodeFilterEngine.junkBreakdown(for: folder, maxItemsPerGroup: 150)
     }
 
+    private func scheduleRecomputeFilteredItems(debounced: Bool) {
+        filterTask?.cancel()
+        filterGeneration &+= 1
+        let generation = filterGeneration
+        guard let root = rootNode, let folder = currentFolder else {
+            filterResult = FilterResult(items: [], totalMatchedCount: 0, totalMatchedBytes: 0, isTruncated: false)
+            return
+        }
+        let snapshotCriteria = criteria
+        filterTask = Task { [weak self] in
+            if debounced {
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            guard !Task.isCancelled else { return }
+            let computed = await Task.detached(priority: .userInitiated) {
+                NodeFilterEngine.filteredItems(
+                    root: root,
+                    currentFolder: folder,
+                    criteria: snapshotCriteria,
+                    flatLimit: 500
+                )
+            }.value
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.filterGeneration == generation else { return }
+                self.filterResult = computed
+            }
+        }
+    }
+
     private func recomputeFilteredItems() {
+        filterTask?.cancel()
+        filterGeneration &+= 1
         guard let root = rootNode, let folder = currentFolder else {
             filterResult = FilterResult(items: [], totalMatchedCount: 0, totalMatchedBytes: 0, isTruncated: false)
             return

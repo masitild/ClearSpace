@@ -80,7 +80,10 @@ class MCPClient:
         self.proc.wait(timeout=5)
 
 
-@unittest.skipUnless(os.path.isfile(MCP_BINARY) and os.access(MCP_BINARY, os.X_OK), "ClearSpaceMCP binary not built yet")
+@unittest.skipUnless(
+    os.environ.get("CI") is not None or (os.path.isfile(MCP_BINARY) and os.access(MCP_BINARY, os.X_OK)),
+    "ClearSpaceMCP binary not built yet",
+)
 class TestClearSpaceMCPServer(unittest.TestCase):
     def setUp(self) -> None:
         run_id = uuid.uuid4().hex
@@ -296,7 +299,7 @@ class TestClearSpaceMCPServer(unittest.TestCase):
         finally:
             isolated.close()
 
-        # Opt-in client with CLEARSPACE_MCP_SHARE_APP_SNAPSHOTS=1 CAN read app snapshots.
+        # Opt-in client with CLEARSPACE_MCP_SHARE_APP_SNAPSHOTS=1 CAN read app snapshots (read-only).
         shared = MCPClient(
             MCP_BINARY,
             snapshot_dir=None,
@@ -309,6 +312,13 @@ class TestClearSpaceMCPServer(unittest.TestCase):
             shared_list = shared.call_tool("list_snapshots")
             self.assertTrue(shared_list["sharing_app_snapshots"])
             self.assertEqual(shared_list["count"], 1)
+            self.assertEqual(shared_list["snapshots"][0]["source"], "app")
+
+            # Forcing a fresh scan in shared mode must NOT overwrite app snapshots index/count.
+            shared.call_tool("scan_directory", {"path": self.fixture_dir, "force_rescan": True})
+            after_list = shared.call_tool("list_snapshots")
+            sources = {s["source"] for s in after_list["snapshots"]}
+            self.assertEqual(sources, {"app", "mcp"})
         finally:
             shared.close()
 
@@ -350,6 +360,72 @@ class TestClearSpaceMCPServer(unittest.TestCase):
             self.assertEqual(client.request("ping")["result"], {})
         finally:
             client.close()
+
+    def test_jsonrpc_validation_strict_params_and_limits(self) -> None:
+        # Unknown tool -> JSON-RPC -32602
+        unknown = self.client.request("tools/call", {"name": "no_such_tool", "arguments": {}})
+        self.assertEqual(unknown["error"]["code"], -32602)
+
+        # list_largest_items honors limit in current_folder scope
+        limited = self.client.call_tool(
+            "list_largest_items",
+            {"path": self.fixture_dir, "scope": "current_folder", "limit": 1},
+        )
+        self.assertEqual(len(limited["items"]), 1)
+        self.assertTrue(limited["truncated"])
+
+        # Fractional float rejected for integer parameter
+        frac = self.client.request(
+            "tools/call",
+            {"name": "scan_directory", "arguments": {"path": self.fixture_dir, "max_depth": 1.9}},
+        )
+        self.assertTrue(frac["result"].get("isError"))
+
+        # Invalid enum values return error instead of silently falling back
+        bad_cat = self.client.request(
+            "tools/call",
+            {"name": "list_largest_items", "arguments": {"path": self.fixture_dir, "category": "bogus"}},
+        )
+        self.assertTrue(bad_cat["result"].get("isError"))
+        bad_junk = self.client.request(
+            "tools/call",
+            {"name": "find_not_needed_files", "arguments": {"path": self.fixture_dir, "junk_category": "bogus"}},
+        )
+        self.assertTrue(bad_junk["result"].get("isError"))
+        bad_scope = self.client.request(
+            "tools/call",
+            {"name": "list_largest_items", "arguments": {"path": self.fixture_dir, "scope": "everywhere"}},
+        )
+        self.assertTrue(bad_scope["result"].get("isError"))
+
+        # Nonexistent path for get_volume_status returns error
+        missing_vol = self.client.request(
+            "tools/call",
+            {"name": "get_volume_status", "arguments": {"path": "/Volumes/ClearSpaceDoesNotExist"}},
+        )
+        self.assertTrue(missing_vol["result"].get("isError"))
+
+        # Unsupported protocolVersion falls back to 2024-11-05
+        init_resp = self.client.request("initialize", {"protocolVersion": "9999-01-01"})
+        self.assertEqual(init_resp["result"]["protocolVersion"], "2024-11-05")
+
+        # Raw JSON-RPC -32600 for invalid jsonrpc version and explicit id: null
+        assert self.client.proc.stdin is not None and self.client.proc.stdout is not None
+        self.client.proc.stdin.write(json.dumps({"jsonrpc": "1.0", "id": 99, "method": "ping"}) + "\n")
+        self.client.proc.stdin.flush()
+        bad_ver = json.loads(self.client.proc.stdout.readline())
+        self.assertEqual(bad_ver["error"]["code"], -32600)
+
+        self.client.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": None, "method": "ping"}) + "\n")
+        self.client.proc.stdin.flush()
+        null_id = json.loads(self.client.proc.stdout.readline())
+        self.assertEqual(null_id["error"]["code"], -32600)
+
+        # Raw parse error -> -32700
+        self.client.proc.stdin.write("{not json\n")
+        self.client.proc.stdin.flush()
+        parse_err = json.loads(self.client.proc.stdout.readline())
+        self.assertEqual(parse_err["error"]["code"], -32700)
 
 
 if __name__ == "__main__":

@@ -33,7 +33,7 @@ struct SidebarView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.regular)
                     .disabled(viewModel.isAnyScanRunning)
-                    .help("Fast scan of Macintosh HD showing the top \(viewModel.quickScanDepth) folder levels (⌘⇧Q)")
+                    .help("Fast scan of Macintosh HD showing the top \(viewModel.quickScanDepth) folder levels (⌘⇧K)")
                     .accessibilityHint("Quickly scans upper-level folders across your Mac.")
 
                     Button {

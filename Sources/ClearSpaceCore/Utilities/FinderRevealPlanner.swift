@@ -30,7 +30,9 @@ public enum FinderRevealPlanner {
             var parent = standardized.deletingLastPathComponent()
             while parent.path != "/" {
                 var pst = stat()
-                if lstat(parent.path, &pst) == 0 && (pst.st_mode & S_IFMT) == S_IFDIR {
+                // Use stat (not lstat) so symlinked ancestor directories (/tmp, /var, user symlinks)
+                // are recognized as existing directories before resolving symlinks.
+                if stat(parent.path, &pst) == 0 && (pst.st_mode & S_IFMT) == S_IFDIR {
                     break
                 }
                 let nextParent = parent.deletingLastPathComponent()
@@ -39,7 +41,13 @@ public enum FinderRevealPlanner {
                 }
                 parent = nextParent
             }
-            let resolvedParent = parent.resolvingSymlinksInPath().standardizedFileURL
+            var realPathBuffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+            let resolvedParent: URL
+            if let realPtr = realpath(parent.path, &realPathBuffer) {
+                resolvedParent = URL(fileURLWithPath: String(cString: realPtr), isDirectory: true)
+            } else {
+                resolvedParent = parent.resolvingSymlinksInPath().standardizedFileURL
+            }
             return .openExistingParent(url: resolvedParent)
         }
 

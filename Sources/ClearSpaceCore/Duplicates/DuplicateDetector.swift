@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 public struct DuplicateGroup: Identifiable, Sendable {
@@ -143,14 +144,17 @@ public final class DuplicateDetector: Sendable {
             var seenIDs: [NSObject] = []
             var unique: [DiskNode] = []
             for node in bucket {
-                if let vals = try? node.url.resourceValues(forKeys: [.fileResourceIdentifierKey]),
-                   let resourceID = vals.fileResourceIdentifier as? NSObject
-                {
-                    if seenIDs.contains(where: { $0.isEqual(resourceID) }) {
-                        skippedHardlinks += 1
+                if let vals = try? node.url.resourceValues(forKeys: [.fileResourceIdentifierKey, .isSymbolicLinkKey]) {
+                    if vals.isSymbolicLink == true {
                         continue
                     }
-                    seenIDs.append(resourceID)
+                    if let resourceID = vals.fileResourceIdentifier as? NSObject {
+                        if seenIDs.contains(where: { $0.isEqual(resourceID) }) {
+                            skippedHardlinks += 1
+                            continue
+                        }
+                        seenIDs.append(resourceID)
+                    }
                 }
                 unique.append(node)
             }
@@ -307,14 +311,16 @@ public final class DuplicateDetector: Sendable {
         }
     }
 
-    /// Re-verifies that the copy designated to be kept still exists locally and matches the expected SHA-256.
+    /// Re-verifies that the copy designated to be kept still exists locally as a regular file
+    /// (not a symlink) outside Trash and matches the expected SHA-256.
     public static func verifyKeptCopy(_ constraint: DuplicateKeepConstraint) throws -> Bool {
         let keptURL = constraint.keptURL.standardizedFileURL
-        guard !isInsideTrash(keptURL) else {
+        let resolvedURL = keptURL.resolvingSymlinksInPath().standardizedFileURL
+        guard !isInsideTrash(keptURL), !isInsideTrash(resolvedURL) else {
             return false
         }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: keptURL.path, isDirectory: &isDir), !isDir.boolValue else {
+        var st = stat()
+        guard lstat(keptURL.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
             return false
         }
         guard !isCloudPlaceholder(keptURL) else {
@@ -381,10 +387,17 @@ public final class DuplicateDetector: Sendable {
         var hasher = SHA256()
         while true {
             try Task.checkCancellation()
-            guard let chunk = try handle.read(upToCount: streamChunkSize), !chunk.isEmpty else {
+            let chunk: Data?
+            do {
+                chunk = try handle.read(upToCount: streamChunkSize)
+            } catch {
+                return nil
+            }
+            // Foundation's FileHandle.read(upToCount:) returns `nil` at EOF.
+            guard let data = chunk, !data.isEmpty else {
                 break
             }
-            hasher.update(data: chunk)
+            hasher.update(data: data)
         }
         return hexString(from: hasher.finalize())
     }

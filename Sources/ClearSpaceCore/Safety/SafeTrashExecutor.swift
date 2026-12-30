@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct TrashItemOutcome: Sendable, Equatable {
@@ -63,23 +64,55 @@ public enum SafeTrashExecutor {
         using safetyGuard: SafetyGuard,
         trashOperation: TrashOperation = systemTrashOperation
     ) throws -> TrashExecutionResult {
-        // Gatekeeper 1: verify protected paths, explicit "WILL DELETE" disclosure, and unlocked mode FIRST.
-        try safetyGuard.authorizeMoveToTrash(request)
+        // Gatekeeper 1: validate protected paths, explicit "WILL DELETE" disclosure, and unlocked mode FIRST
+        // (without recording .authorizedMoveToTrash yet).
+        try safetyGuard.validateRequestWithoutAuthorizing(request)
 
-        // Gatekeeper 2 (CS-02): when trashing duplicate extras, verify the kept copy still exists and matches SHA-256.
+        // Gatekeeper 2 (CS-02): when trashing duplicate extras, verify the kept copy is a regular file
+        // outside Trash, is neither equal to nor descended from any target (case-insensitive + symlink-resolved),
+        // and still matches its recorded SHA-256 hash.
         if let keep = keepConstraint {
-            let keepPath = keep.keptURL.standardizedFileURL.path
-            if request.targets.contains(where: { $0.standardizedFileURL.path == keepPath }) {
+            let keepURL = keep.keptURL.standardizedFileURL
+            var keepStat = stat()
+            guard lstat(keepURL.path, &keepStat) == 0, (keepStat.st_mode & S_IFMT) == S_IFREG else {
                 safetyGuard.recordAudit(
                     SafetyAuditEntry(
                         action: "moveToTrash",
                         targetSummary: keep.keptURL.path,
                         outcome: .blockedStaleDuplicate,
-                        reason: "Blocked: designated kept duplicate copy was included in trash targets."
+                        reason: "Blocked: kept duplicate copy is missing or is not a regular file (e.g. symlink/folder)."
                     )
                 )
-                throw SafeTrashExecutionError.keptDuplicateInTargets(url: keep.keptURL)
+                throw SafeTrashExecutionError.keptDuplicateMissingOrModified(url: keep.keptURL)
             }
+
+            let resolvedKeepPath = Self.canonicalPath(keepURL)
+            let keepResourceID = (try? keepURL.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier as? NSObject
+
+            for target in request.targets {
+                let targetCanonical = Self.canonicalPath(target)
+                let targetResourceID = (try? target.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier as? NSObject
+                let isSameID: Bool
+                if let keepResourceID, let targetResourceID {
+                    isSameID = keepResourceID.isEqual(targetResourceID)
+                } else {
+                    isSameID = false
+                }
+                let isAncestor = targetCanonical == "/"
+                    || resolvedKeepPath.hasPrefix(targetCanonical + "/")
+                if targetCanonical == resolvedKeepPath || isAncestor || isSameID {
+                    safetyGuard.recordAudit(
+                        SafetyAuditEntry(
+                            action: "moveToTrash",
+                            targetSummary: keep.keptURL.path,
+                            outcome: .blockedStaleDuplicate,
+                            reason: "Blocked: designated kept duplicate copy is targeted directly or via ancestor/symlink/alias '\(target.path)'."
+                        )
+                    )
+                    throw SafeTrashExecutionError.keptDuplicateInTargets(url: keep.keptURL)
+                }
+            }
+
             let verified = (try? DuplicateDetector.verifyKeptCopy(keep)) == true
             if !verified {
                 safetyGuard.recordAudit(
@@ -109,10 +142,50 @@ public enum SafeTrashExecutor {
             }
         }
 
+        // Record .authorizedMoveToTrash ONLY after all pre-flight gatekeepers have passed.
+        try safetyGuard.authorizeMoveToTrash(request)
+
         var succeeded: [TrashItemOutcome] = []
         var failed: [TrashItemOutcome] = []
 
         for (index, url) in request.targets.enumerated() {
+            // Per-item TOCTOU re-check immediately before moving to Trash.
+            guard safetyGuard.mode == .moveToTrashUnlocked else {
+                let reason = "Blocked: Read-Only Mode was re-locked during batch execution; halting remaining items."
+                safetyGuard.recordAudit(
+                    SafetyAuditEntry(
+                        action: "moveToTrash",
+                        targetSummary: url.path,
+                        outcome: .blockedReadOnly,
+                        reason: reason
+                    )
+                )
+                throw SafetyGuardError.readOnlyModeActive(reason: reason)
+            }
+            guard !safetyGuard.isProtectedPath(url) else {
+                let reason = "Blocked: '\(url.path)' became a protected path before execution."
+                safetyGuard.recordAudit(
+                    SafetyAuditEntry(
+                        action: "moveToTrash",
+                        targetSummary: url.path,
+                        outcome: .blockedProtectedPath,
+                        reason: reason
+                    )
+                )
+                throw SafetyGuardError.protectedPath(path: url.path, reason: reason)
+            }
+            if let cloudItem = CloudDriveClassifier.firstCloudItem(in: url) {
+                safetyGuard.recordAudit(
+                    SafetyAuditEntry(
+                        action: "moveToTrash",
+                        targetSummary: url.path,
+                        outcome: .blockedCloudContent,
+                        reason: "Blocked: target contains cloud-synced folder or placeholder '\(cloudItem.path)'."
+                    )
+                )
+                throw SafeTrashExecutionError.containsCloudContent(target: url, cloudItem: cloudItem)
+            }
+
             let size = index < itemSizes.count ? max(0, itemSizes[index]) : 0
             do {
                 let trashedURL = try trashOperation(url)
@@ -146,5 +219,13 @@ public enum SafeTrashExecutor {
         }
 
         return TrashExecutionResult(succeeded: succeeded, failed: failed)
+    }
+
+    private static func canonicalPath(_ url: URL) -> String {
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let trimmed = (resolved.count > 1 && resolved.hasSuffix("/"))
+            ? String(resolved.dropLast())
+            : resolved
+        return trimmed.precomposedStringWithCanonicalMapping.lowercased()
     }
 }

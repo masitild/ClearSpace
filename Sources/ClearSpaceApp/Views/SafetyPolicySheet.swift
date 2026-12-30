@@ -4,6 +4,7 @@ import SwiftUI
 struct SafetyPolicySheet: View {
     @Bindable var viewModel: DiskExplorerViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var auditEntries: [SafetyAuditEntry] = []
 
     var body: some View {
         let unlocked = viewModel.isCleanupModeUnlocked
@@ -105,12 +106,11 @@ struct SafetyPolicySheet: View {
                         .foregroundStyle(.secondary)
                         .padding(.top, 4)
 
-                    let log = viewModel.safetyGuard.auditLog
-                    if log.isEmpty {
+                    if auditEntries.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundStyle(.green)
-                            Text("Zero mode changes or Trash actions recorded this session.")
+                            Text("Zero mode changes or Trash actions recorded.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -118,25 +118,27 @@ struct SafetyPolicySheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                     } else {
-                        ForEach(log.reversed()) { entry in
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack {
-                                    Text(entry.outcome.rawValue)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(entry.outcome == .trashFailed ? .red : .orange)
-                                    Spacer()
-                                    Text(entry.timestamp.formatted(date: .omitted, time: .standard))
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.tertiary)
+                        LazyVStack(spacing: 8) {
+                            ForEach(auditEntries) { entry in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(entry.outcome.rawValue)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(entry.outcome == .trashFailed ? .red : .orange)
+                                        Spacer()
+                                        Text(entry.timestamp.formatted(date: .abbreviated, time: .standard))
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    Text(entry.targetSummary)
+                                        .font(.caption2.monospaced())
+                                    Text(entry.reason)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
                                 }
-                                Text(entry.targetSummary)
-                                    .font(.caption2.monospaced())
-                                Text(entry.reason)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                .padding(10)
+                                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                             }
-                            .padding(10)
-                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                         }
                     }
                 }
@@ -144,6 +146,20 @@ struct SafetyPolicySheet: View {
         }
         .padding(22)
         .frame(width: 640, height: 560)
+        .task {
+            await reloadAuditLog()
+        }
+        .onChange(of: viewModel.isCleanupModeUnlocked) { _, _ in
+            Task { await reloadAuditLog() }
+        }
+    }
+
+    private func reloadAuditLog() async {
+        let guardRef = viewModel.safetyGuard
+        let loaded = await Task.detached(priority: .utility) {
+            Array(guardRef.auditLog.reversed())
+        }.value
+        auditEntries = loaded
     }
 
     private func hookRow(title: String, description: String, status: String, tint: Color = .green) -> some View {

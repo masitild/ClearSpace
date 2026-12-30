@@ -13,13 +13,24 @@ enum SafetyAuditTests {
 
             runner.expect(FileManager.default.fileExists(atPath: sourcesURL.path), "Sources directory must exist")
 
-            let permanentlyForbidden = [
-                ".removeItem(",
-                "Darwin.unlink(",
-                "unlink(",
-                "rmdir(",
-                "truncate(",
-                "rm -rf",
+            let permanentPatterns: [(pattern: String, label: String)] = [
+                (#"\bremoveItem\b"#, "removeItem"),
+                (#"\bDarwin\.unlink\b"#, "Darwin.unlink"),
+                (#"\bDarwin\.remove\b"#, "Darwin.remove"),
+                (#"\bunlink\s*\("#, "unlink("),
+                (#"\bunlinkat\s*\("#, "unlinkat("),
+                (#"\brmdir\s*\("#, "rmdir("),
+                (#"\btruncate\s*\("#, "truncate("),
+                (#"\bftruncate\s*\("#, "ftruncate("),
+                (#"\brecycle\s*\("#, "NSWorkspace.recycle("),
+                (#"rm\s+-rf"#, "rm -rf"),
+            ]
+            let trashPattern = try NSRegularExpression(pattern: #"\btrashItem\b"#)
+            let mcpForbiddenPatterns: [(pattern: String, label: String)] = [
+                (#"\bSafeTrashExecutor\b"#, "SafeTrashExecutor"),
+                (#"\bunlockMoveToTrashMode\b"#, "unlockMoveToTrashMode"),
+                (#"\bauthorizeMoveToTrash\b"#, "authorizeMoveToTrash"),
+                (#"\brequestDeletion\b"#, "requestDeletion"),
             ]
             let allowedTrashRelativePath = "Sources/ClearSpaceCore/Safety/SafeTrashExecutor.swift"
 
@@ -39,24 +50,49 @@ enum SafetyAuditTests {
                 let relative = fileURL.path.replacingOccurrences(of: projectRoot.path + "/", with: "")
                 let raw = try String(contentsOf: fileURL, encoding: .utf8)
                 let stripped = stripSwiftComments(raw)
+                let fullRange = NSRange(stripped.startIndex..<stripped.endIndex, in: stripped)
 
-                for pattern in permanentlyForbidden {
-                    if stripped.contains(pattern) {
-                        violations.append("\(relative): contains forbidden permanent-deletion API '\(pattern)'")
+                for (pattern, label) in permanentPatterns {
+                    let regex = try NSRegularExpression(pattern: pattern)
+                    if regex.firstMatch(in: stripped, range: fullRange) != nil {
+                        violations.append("\(relative): contains forbidden permanent-deletion API '\(label)'")
                     }
                 }
-                if stripped.contains(".trashItem(") {
+                if trashPattern.firstMatch(in: stripped, range: fullRange) != nil {
                     if relative == allowedTrashRelativePath {
                         trashFileCount += 1
                     } else {
-                        violations.append("\(relative): .trashItem( is permitted ONLY in \(allowedTrashRelativePath)")
+                        violations.append("\(relative): trashItem is permitted ONLY in \(allowedTrashRelativePath)")
+                    }
+                }
+                if relative.hasPrefix("Sources/ClearSpaceMCP/") {
+                    for (pattern, label) in mcpForbiddenPatterns {
+                        let regex = try NSRegularExpression(pattern: pattern)
+                        if regex.firstMatch(in: stripped, range: fullRange) != nil {
+                            violations.append("\(relative): ClearSpaceMCP must remain read-only; forbidden symbol '\(label)'")
+                        }
                     }
                 }
             }
 
             runner.expect(checkedFiles > 0, "Expected to audit Swift files in Sources/")
-            runner.expectEqual(trashFileCount, 1, "Expected .trashItem( strictly inside SafeTrashExecutor.swift")
+            runner.expectEqual(trashFileCount, 1, "Expected trashItem strictly inside SafeTrashExecutor.swift")
             runner.expect(violations.isEmpty, "Found forbidden destructive APIs:\n\(violations.joined(separator: "\n"))")
+        }
+
+        await runner.test("SafetyAudit: stripSwiftComments handles string literals and nested block comments") {
+            let sample = #"""
+            let uri = "clearspace://safety/policy"
+            let glob = "/*"
+            /* outer /* nested */ still comment */
+            let after = "kept" // line comment
+            let call = ".removeItem("
+            """#
+            let stripped = stripSwiftComments(sample)
+            runner.expect(stripped.contains("let after = \"kept\""), "String with /* must not start a block comment")
+            runner.expect(stripped.contains("clearspace://safety/policy"), "// inside string must not truncate line")
+            runner.expect(!stripped.contains("still comment"), "Nested block comments must be stripped cleanly")
+            runner.expect(!stripped.contains("line comment"), "Line comments must be stripped")
         }
 
         await runner.test("SafetyAudit: SafetyGuard starts locked in Read-Only mode") {
@@ -379,6 +415,112 @@ enum SafetyAuditTests {
             let raw = try String(contentsOf: versionFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
             runner.expectEqual(raw, ClearSpaceVersion.current, "VERSION file and ClearSpaceVersion.current must match")
         }
+
+        await runner.test("SafetyAudit: DisclosureHook rejects substring counts; ProtectedPath blocks case variants & .agents ancestor") {
+            let hook = ExplicitDisclosureHook()
+            let target = URL(fileURLWithPath: "/Users/testuser/Downloads/test.dmg")
+            let wrongTen = DeletionRequest(
+                targets: [target],
+                totalBytes: 1024,
+                explicitDisclosureStatement: "This WILL DELETE 10 items.",
+                userPermissionGranted: true
+            )
+            runner.expect(isMissingDisclosure(hook.evaluate(wrongTen)), "Count 1 must NOT match '10'")
+
+            let wrongKB = DeletionRequest(
+                targets: [target],
+                totalBytes: 123_000,
+                explicitDisclosureStatement: "This WILL DELETE selected items (123 KB).",
+                userPermissionGranted: true
+            )
+            runner.expect(isMissingDisclosure(hook.evaluate(wrongKB)), "Count 1 must NOT match '123'")
+
+            let guardEngine = SafetyGuard(homeDirectory: "/Users/testuser")
+            runner.expect(guardEngine.isProtectedPath(URL(fileURLWithPath: "/users/OTHERUSER/Documents/file.txt")))
+            runner.expect(guardEngine.isProtectedPath(URL(fileURLWithPath: "/system/library/foo")))
+            runner.expect(guardEngine.isProtectedPath(URL(fileURLWithPath: "/workspace/ClearSpace/.agents")))
+            runner.expect(guardEngine.isProtectedPath(URL(fileURLWithPath: "/workspace/ClearSpace/.AGENTS/hooks/deletion_guard.py")))
+            runner.expect(guardEngine.isProtectedPath(URL(fileURLWithPath: "/Volumes")))
+        }
+
+        await runner.test("SafetyAudit: SafeTrashExecutor blocks ancestor/symlink kept copy, classic cloud subfolders, and mid-batch re-lock") {
+            let fm = FileManager.default
+            let root = URL(fileURLWithPath: "/tmp/clearspace-swarm-safe-\(UUID().uuidString)")
+            let keptDir = root.appendingPathComponent("Archive")
+            try fm.createDirectory(at: keptDir, withIntermediateDirectories: true)
+            let keptFile = keptDir.appendingPathComponent("kept.bin")
+            let payload = Data(repeating: 0x3C, count: 8_192)
+            try payload.write(to: keptFile)
+            let hash = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+            let constraint = DuplicateKeepConstraint(keptURL: keptFile, expectedSHA256: hash)
+
+            let guardEngine = SafetyGuard(homeDirectory: "/Users/testuser")
+            guardEngine.unlockMoveToTrashMode()
+            let box = CallBox()
+
+            // Ancestor directory containing keptFile must be blocked.
+            let ancestorReq = DeletionRequest(
+                targets: [keptDir],
+                totalBytes: 8_192,
+                explicitDisclosureStatement: "This WILL DELETE 1 item.",
+                userPermissionGranted: true
+            )
+            do {
+                _ = try SafeTrashExecutor.execute(request: ancestorReq, itemSizes: [8_192], keepConstraint: constraint, using: guardEngine) { url in
+                    box.record(url)
+                    return url
+                }
+                runner.fail("Expected keptDuplicateInTargets for ancestor dir")
+            } catch SafeTrashExecutionError.keptDuplicateInTargets {
+                // Expected
+            }
+            runner.expectEqual(box.urls.count, 0)
+
+            // File inside classic ~/Dropbox/Taxes subfolder must be blocked as cloud content.
+            let dropboxTaxes = root.appendingPathComponent("Dropbox/Taxes")
+            try fm.createDirectory(at: dropboxTaxes, withIntermediateDirectories: true)
+            let taxFile = dropboxTaxes.appendingPathComponent("w2.pdf")
+            try payload.write(to: taxFile)
+            let cloudReq = DeletionRequest(
+                targets: [taxFile],
+                totalBytes: 8_192,
+                explicitDisclosureStatement: "This WILL DELETE 1 item.",
+                userPermissionGranted: true
+            )
+            do {
+                _ = try SafeTrashExecutor.execute(request: cloudReq, itemSizes: [8_192], using: guardEngine) { url in
+                    box.record(url)
+                    return url
+                }
+                runner.fail("Expected containsCloudContent for Dropbox/Taxes/w2.pdf")
+            } catch SafeTrashExecutionError.containsCloudContent {
+                // Expected
+            }
+            runner.expectEqual(box.urls.count, 0)
+
+            // Re-locking Read-Only mid-batch stops remaining items immediately.
+            let f1 = root.appendingPathComponent("first.bin")
+            let f2 = root.appendingPathComponent("second.bin")
+            try payload.write(to: f1)
+            try payload.write(to: f2)
+            let batchReq = DeletionRequest(
+                targets: [f1, f2],
+                totalBytes: 16_384,
+                explicitDisclosureStatement: "This WILL DELETE 2 items.",
+                userPermissionGranted: true
+            )
+            do {
+                _ = try SafeTrashExecutor.execute(request: batchReq, itemSizes: [8_192, 8_192], using: guardEngine) { url in
+                    box.record(url)
+                    guardEngine.lockReadOnlyMode()
+                    return url
+                }
+                runner.fail("Expected readOnlyModeActive on second item after re-lock")
+            } catch SafetyGuardError.readOnlyModeActive {
+                // Expected
+            }
+            runner.expectEqual(box.urls, [f1], "Only the first item before re-lock may have been trashed")
+        }
     }
 
     private final class CallBox: @unchecked Sendable {
@@ -404,37 +546,112 @@ enum SafetyAuditTests {
     }
 
     private static func stripSwiftComments(_ source: String) -> String {
-        var result = ""
-        var inBlockComment = false
-        for line in source.split(separator: "\n", omittingEmptySubsequences: false) {
-            let str = String(line)
-            var idx = str.startIndex
-            var cleaned = ""
-            while idx < str.endIndex {
-                let next = str.index(after: idx)
-                if inBlockComment {
-                    if str[idx] == "*" && next < str.endIndex && str[next] == "/" {
-                        inBlockComment = false
-                        idx = str.index(after: next)
-                    } else {
-                        idx = next
+        let chars = Array(source)
+        let n = chars.count
+        var i = 0
+        var out = ""
+        out.reserveCapacity(n)
+        var blockDepth = 0
+
+        while i < n {
+            let c = chars[i]
+            let next: Character? = (i + 1 < n) ? chars[i + 1] : nil
+
+            if blockDepth > 0 {
+                if c == "/" && next == "*" {
+                    blockDepth += 1
+                    i += 2
+                } else if c == "*" && next == "/" {
+                    blockDepth -= 1
+                    i += 2
+                } else {
+                    if c == "\n" { out.append("\n") }
+                    i += 1
+                }
+                continue
+            }
+
+            // Line comment
+            if c == "/" && next == "/" {
+                while i < n && chars[i] != "\n" {
+                    i += 1
+                }
+                continue
+            }
+
+            // Block comment (nestable in Swift)
+            if c == "/" && next == "*" {
+                blockDepth = 1
+                i += 2
+                continue
+            }
+
+            // Raw string literal #"..."# or #"""..."""#
+            if c == "#" {
+                var hashCount = 0
+                var j = i
+                while j < n && chars[j] == "#" {
+                    hashCount += 1
+                    j += 1
+                }
+                if j < n && chars[j] == "\"" {
+                    let isTriple = (j + 2 < n && chars[j + 1] == "\"" && chars[j + 2] == "\"")
+                    let quoteLen = isTriple ? 3 : 1
+                    for _ in i..<(j + quoteLen) { out.append(chars[i]); i += 1 }
+                    while i < n {
+                        if chars[i] == "\"" {
+                            var matchQuotes = true
+                            for k in 0..<quoteLen where (i + k >= n || chars[i + k] != "\"") {
+                                matchQuotes = false
+                            }
+                            var matchHashes = true
+                            for k in 0..<hashCount where (i + quoteLen + k >= n || chars[i + quoteLen + k] != "#") {
+                                matchHashes = false
+                            }
+                            if matchQuotes && matchHashes {
+                                for _ in 0..<(quoteLen + hashCount) { out.append(chars[i]); i += 1 }
+                                break
+                            }
+                        }
+                        out.append(chars[i])
+                        i += 1
                     }
                     continue
                 }
-                if str[idx] == "/" && next < str.endIndex && str[next] == "/" {
-                    break
-                }
-                if str[idx] == "/" && next < str.endIndex && str[next] == "*" {
-                    inBlockComment = true
-                    idx = str.index(after: next)
-                    continue
-                }
-                cleaned.append(str[idx])
-                idx = next
             }
-            result.append(cleaned)
-            result.append("\n")
+
+            // Standard string literal "..." or multiline """..."""
+            if c == "\"" {
+                let isTriple = (i + 2 < n && chars[i + 1] == "\"" && chars[i + 2] == "\"")
+                let quoteLen = isTriple ? 3 : 1
+                for _ in 0..<quoteLen { out.append(chars[i]); i += 1 }
+                while i < n {
+                    if chars[i] == "\\" && i + 1 < n {
+                        out.append(chars[i])
+                        out.append(chars[i + 1])
+                        i += 2
+                        continue
+                    }
+                    if chars[i] == "\"" {
+                        if !isTriple {
+                            out.append(chars[i])
+                            i += 1
+                            break
+                        } else if i + 2 < n && chars[i + 1] == "\"" && chars[i + 2] == "\"" {
+                            out.append(chars[i]); out.append(chars[i + 1]); out.append(chars[i + 2])
+                            i += 3
+                            break
+                        }
+                    }
+                    out.append(chars[i])
+                    i += 1
+                }
+                continue
+            }
+
+            out.append(c)
+            i += 1
         }
-        return result
+        return out
     }
 }

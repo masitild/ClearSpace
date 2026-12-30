@@ -205,11 +205,11 @@ public enum NodeFilterEngine {
             }
         }
 
-        if !isRoot && (!node.isDirectory || node.isPackage) {
+        if !isRoot && (!node.isDirectory || node.isPackage || (node.isShallowSummary && node.children.isEmpty)) {
             if matchesNode(node, criteria: criteria) {
                 results.append(node)
             }
-            if node.isPackage && filteringJunk == false {
+            if (node.isPackage || node.isShallowSummary) && filteringJunk == false {
                 return
             }
         }
@@ -273,6 +273,11 @@ public enum NodeFilterEngine {
                 countsByCategory[node.category, default: 0] += 1
                 return
             }
+            if !isRoot && node.isShallowSummary && node.children.isEmpty {
+                bytesByCategory[node.category, default: 0] += node.allocatedSize
+                countsByCategory[node.category, default: 0] += max(1, node.fileCount)
+                return
+            }
             if !node.isDirectory {
                 bytesByCategory[node.category, default: 0] += node.allocatedSize
                 countsByCategory[node.category, default: 0] += 1
@@ -300,12 +305,18 @@ public enum NodeFilterEngine {
     public static func extensionBreakdown(for root: DiskNode, limit: Int = 30) -> [ExtensionStat] {
         var bytesByExt: [String: Int64] = [:]
         var countsByExt: [String: Int] = [:]
+        var unenumeratedBytes: Int64 = 0
 
         func walk(_ node: DiskNode, isRoot: Bool) {
             if !isRoot && node.isPackage {
                 let ext = node.fileExtension
                 bytesByExt[ext, default: 0] += node.allocatedSize
                 countsByExt[ext, default: 0] += 1
+                return
+            }
+            if !isRoot && node.isShallowSummary && node.children.isEmpty {
+                // Keep summarized Quick Scan bytes in the percentage denominator without misattributing extensions.
+                unenumeratedBytes += node.allocatedSize
                 return
             }
             if !node.isDirectory {
@@ -320,7 +331,7 @@ public enum NodeFilterEngine {
         }
 
         walk(root, isRoot: true)
-        let total = bytesByExt.values.reduce(0, +)
+        let total = bytesByExt.values.reduce(0, +) + unenumeratedBytes
         let allStats = bytesByExt.compactMap { ext, bytes -> ExtensionStat? in
             guard bytes > 0 else { return nil }
             let pct = total > 0 ? (Double(bytes) / Double(total)) * 100.0 : 0
