@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
 ### Added
 - **Incremental Tree Pruning & Live `FSEvents` Monitoring**:
   - Added `DiskTreeUpdater` (`Sources/ClearSpaceCore/Scanner/DiskTreeUpdater.swift`) to prune trashed items in-memory immediately (short-circuiting untouched subtrees via reference identity, updating sizes/counts/reclaimable totals, reconciling navigation stack, and persisting updated snapshots off the main thread without forcing a full rescan) and apply targeted directory refreshes for external filesystem changes.

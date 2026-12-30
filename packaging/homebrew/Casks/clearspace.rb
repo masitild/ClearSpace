@@ -1,5 +1,5 @@
 cask "clearspace" do
-  version "0.4.2"
+  version "0.5.0"
   sha256 :no_check
 
   url "https://github.com/masitild/ClearSpace/releases/download/v#{version}/ClearSpace-#{version}-macos-arm64.zip"
