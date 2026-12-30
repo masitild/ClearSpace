@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Incremental Tree Pruning & Live `FSEvents` Monitoring**:
+  - Added `DiskTreeUpdater` (`Sources/ClearSpaceCore/Scanner/DiskTreeUpdater.swift`) to prune trashed items in-memory immediately (short-circuiting untouched subtrees via reference identity, updating sizes/counts/reclaimable totals, reconciling navigation stack, and persisting updated snapshots off the main thread without forcing a full rescan) and apply targeted directory refreshes for external filesystem changes.
+  - Added `DiskFSEventsWatcher` (`Sources/ClearSpaceCore/Scanner/DiskFSEventsWatcher.swift`) using `CoreServices` `FSEvents` (with POSIX `realpath` normalization, App Support/snapshot exclusions, and 600 ms debouncing) plus a **Live Folder Watch** toggle in the sidebar and a **Live** badge in the breadcrumb bar.
+  - Added `DiskScanner.summarizeShallowDirectory` and `DiskScanner.scanSingleFileOrSymlink` helpers for targeted refreshes.
+- **File List Multi-Select Batching**:
+  - Added `FileSelectionState` (`Sources/ClearSpaceCore/Filtering/FileSelectionModel.swift`) supporting click, `⌘`-click toggle, `⇧`-click range extension, `⌘⇧`-click additive ranges, `Select All` (`⌘⌥A`), filter-safe selection reconciliation, and nested folder/child target deduplication (`DiskTreeUpdater.collapseNestedTargets`).
+  - Updated `FileListView` with leading row checkboxes, header select-all toggle, a batch action bar (**Select All**, **Reveal in Finder**, **Copy Paths**, **Move N to Trash…** / **Unlock Cleanup…**, **Clear**), multi-item context menus, and `Esc` to clear multi-selection.
+  - Updated `InspectorView` with a dedicated multi-selection summary & batch actions card and added `⌘⌫` (**Move Selected to Trash…**) to the **Safety** menu (strictly disabled when Read-Only locked and always gated by the explicit `WILL MOVE TO TRASH` confirmation sheet).
+
 ## [0.4.2] - 2026-12-30
 
 ### Fixed

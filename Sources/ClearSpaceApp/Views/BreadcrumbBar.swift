@@ -53,6 +53,17 @@ struct BreadcrumbBar: View {
 
             if let snapshotDate = viewModel.activeSnapshotDate {
                 HStack(spacing: 5) {
+                    if viewModel.isLiveWatching {
+                        HStack(spacing: 3) {
+                            Circle()
+                                .fill(Color.green)
+                                .frame(width: 6, height: 6)
+                            Text("Live")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.green)
+                        }
+                        .accessibilityLabel("Live FSEvents watch active")
+                    }
                     Image(systemName: viewModel.isRestoredFromSnapshot ? "clock.arrow.circlepath" : "checkmark.circle.fill")
                         .font(.caption2)
                         .foregroundStyle(viewModel.isRestoredFromSnapshot ? .blue : .green)

@@ -64,11 +64,43 @@ final class DiskExplorerViewModel {
     private let snapshotStore = ScanSnapshotStore()
 
     // Scan & snapshot state
+    private var activeScanResult: ScanResult?
     var rootNode: DiskNode?
     var currentFolder: DiskNode?
     var navigationStack: [DiskNode] = []
-    var selectedNode: DiskNode?
+    var selection: FileSelectionState = FileSelectionState()
+    private var _primarySelectedNode: DiskNode?
+    var selectedNode: DiskNode? {
+        get {
+            guard let primaryID = selection.primaryID else { return _primarySelectedNode }
+            if let match = displayedNodes.first(where: { $0.id == primaryID }) {
+                return match
+            }
+            if let cached = _primarySelectedNode, cached.id == primaryID {
+                return cached
+            }
+            return currentFolder?.children.first(where: { $0.id == primaryID })
+        }
+        set {
+            _primarySelectedNode = newValue
+            if let newValue {
+                selection.selectSingle(newValue)
+            } else {
+                selection.clear()
+            }
+        }
+    }
     var lastScanURL: URL?
+
+    // Live FSEvents monitoring
+    var liveWatchEnabled: Bool = true {
+        didSet {
+            if liveWatchEnabled != oldValue {
+                updateLiveFilesystemWatcher()
+            }
+        }
+    }
+    private(set) var isLiveWatching: Bool = false
 
     var savedSnapshots: [SnapshotMetadata] = []
     var activeSnapshotDate: Date?
@@ -173,11 +205,16 @@ final class DiskExplorerViewModel {
 
     private let scanner = DiskScanner()
     private let duplicateDetector = DuplicateDetector()
+    private let fsWatcher = DiskFSEventsWatcher()
     private var scanTask: Task<Void, Never>?
     private var duplicateTask: Task<Void, Never>?
     private var snapshotLoadTask: Task<Void, Never>?
     private var trashPreflightTask: Task<Void, Never>?
     private var filterTask: Task<Void, Never>?
+    private var fsEventsDebounceTask: Task<Void, Never>?
+    private var fsEventsRefreshTask: Task<Void, Never>?
+    private var pendingFSEventPaths = Set<String>()
+    private var recentlyPrunedPaths: [String: Date] = [:]
     private var scanGeneration: UInt64 = 0
     private var duplicateGeneration: UInt64 = 0
     private var trashPreflightGeneration: UInt64 = 0
@@ -521,6 +558,7 @@ final class DiskExplorerViewModel {
     }
 
     func cancelScan() {
+        stopLiveFilesystemWatcher()
         scanGeneration &+= 1
         scanTask?.cancel()
         scanTask = nil
@@ -621,10 +659,10 @@ final class DiskExplorerViewModel {
         self.duplicateError = nil
         self.duplicateProgress = DuplicateScanProgress()
         self.isHotspotsScan = hotspots
+        self.activeScanResult = result
         self.rootNode = result.rootNode
         self.currentFolder = result.rootNode
         self.navigationStack = [result.rootNode]
-        self.selectedNode = result.rootNode.children.first
         self.inaccessiblePaths = result.inaccessiblePaths
         self.skippedPermissionCount = result.skippedPermissionCount
         self.excludedCloudDriveCount = result.excludedCloudDriveCount
@@ -638,6 +676,8 @@ final class DiskExplorerViewModel {
         self.refreshVolumeInfo()
         self.recomputeFolderBreakdowns()
         self.recomputeFilteredItems()
+        self.selectedNode = self.displayedNodes.first ?? result.rootNode.children.first
+        self.updateLiveFilesystemWatcher()
     }
 
     func navigateInto(_ node: DiskNode) {
@@ -659,9 +699,12 @@ final class DiskExplorerViewModel {
             navigationStack.append(node)
         }
         currentFolder = node
-        selectedNode = node.children.first
         recomputeFolderBreakdowns()
         recomputeFilteredItems()
+        selectedNode = displayedNodes.first ?? node.children.first
+        if rootNode?.url.standardizedFileURL.path == "/" {
+            updateLiveFilesystemWatcher()
+        }
     }
 
     func navigateUp() {
@@ -671,9 +714,12 @@ final class DiskExplorerViewModel {
         duplicateError = nil
         navigationStack.removeLast()
         currentFolder = navigationStack.last
-        selectedNode = currentFolder?.children.first
         recomputeFolderBreakdowns()
         recomputeFilteredItems()
+        selectedNode = displayedNodes.first ?? currentFolder?.children.first
+        if rootNode?.url.standardizedFileURL.path == "/" {
+            updateLiveFilesystemWatcher()
+        }
     }
 
     func navigateToBreadcrumb(index: Int) {
@@ -683,9 +729,12 @@ final class DiskExplorerViewModel {
         duplicateError = nil
         navigationStack = Array(navigationStack.prefix(index + 1))
         currentFolder = navigationStack.last
-        selectedNode = currentFolder?.children.first
         recomputeFolderBreakdowns()
         recomputeFilteredItems()
+        selectedNode = displayedNodes.first ?? currentFolder?.children.first
+        if rootNode?.url.standardizedFileURL.path == "/" {
+            updateLiveFilesystemWatcher()
+        }
     }
 
     func toggleCategoryFilter(_ category: FileCategory) {
@@ -771,6 +820,121 @@ final class DiskExplorerViewModel {
         showToast("Path copied to clipboard")
     }
 
+    // MARK: - File List Multi-Selection
+
+    var selectedNodesInList: [DiskNode] {
+        selection.selectedNodes(in: displayedNodes)
+    }
+
+    var effectiveSelectedBatchNodes: [DiskNode] {
+        selection.effectiveBatchNodes(in: displayedNodes)
+    }
+
+    var effectiveSelectedBytes: Int64 {
+        effectiveSelectedBatchNodes.reduce(Int64(0)) { $0 + $1.allocatedSize }
+    }
+
+    func isNodeSelected(_ node: DiskNode) -> Bool {
+        selection.contains(node.id)
+    }
+
+    func handleFileRowClick(_ node: DiskNode, commandPressed: Bool, shiftPressed: Bool) {
+        if shiftPressed {
+            selection.extendRange(to: node, in: displayedNodes, additive: commandPressed)
+        } else if commandPressed {
+            selection.toggle(node, in: displayedNodes)
+        } else {
+            selection.selectSingle(node)
+        }
+        syncPrimarySelectionNode()
+    }
+
+    func toggleFileRowSelection(_ node: DiskNode) {
+        selection.toggle(node, in: displayedNodes)
+        syncPrimarySelectionNode()
+    }
+
+    func selectAllDisplayedFiles() {
+        selection.selectAll(in: displayedNodes)
+        syncPrimarySelectionNode()
+    }
+
+    func clearFileSelection() {
+        selection.clear()
+        _primarySelectedNode = nil
+    }
+
+    func contextMenuTargets(for clickedNode: DiskNode) -> [DiskNode] {
+        selection.contextMenuTargets(for: clickedNode, in: displayedNodes)
+    }
+
+    func revealNodesInFinder(_ nodes: [DiskNode]) {
+        guard !nodes.isEmpty else { return }
+        if nodes.count == 1 {
+            revealInFinder(nodes[0])
+            return
+        }
+        let existingURLs = nodes
+            .map { $0.url.standardizedFileURL }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !existingURLs.isEmpty else {
+            revealInFinder(nodes[0])
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.yieldActivationToFinder()
+                NSWorkspace.shared.activateFileViewerSelecting(existingURLs)
+                self.showToast("Revealed \(existingURLs.count) items in Finder")
+            }
+        }
+    }
+
+    func copyPaths(_ nodes: [DiskNode]) {
+        guard !nodes.isEmpty else { return }
+        if nodes.count == 1 {
+            copyPath(nodes[0])
+            return
+        }
+        let joined = nodes.map(\.url.path).joined(separator: "\n")
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(joined, forType: .string)
+        showToast("Copied \(nodes.count) paths to clipboard")
+    }
+
+    func requestMoveToTrashForSelection() {
+        let targets = effectiveSelectedBatchNodes
+        guard !targets.isEmpty else { return }
+        let title = targets.count == 1
+            ? "Move \(targets[0].name) to Trash"
+            : "Move \(targets.count) Selected Items to Trash"
+        requestMoveToTrash(nodes: targets, title: title)
+    }
+
+    private func syncPrimarySelectionNode() {
+        guard let primaryID = selection.primaryID else {
+            _primarySelectedNode = nil
+            return
+        }
+        _primarySelectedNode = displayedNodes.first(where: { $0.id == primaryID })
+            ?? currentFolder?.children.first(where: { $0.id == primaryID })
+    }
+
+    private func reconcileSelectionWithDisplayedNodes() {
+        selection.reconcile(with: displayedNodes, selectFirstIfEmpty: false)
+        if let primaryID = selection.primaryID {
+            if let match = displayedNodes.first(where: { $0.id == primaryID }) {
+                _primarySelectedNode = match
+            } else if _primarySelectedNode?.id != primaryID {
+                _primarySelectedNode = nil
+            }
+        } else if activeViewMode == .fileList {
+            _primarySelectedNode = nil
+        }
+    }
+
     // MARK: - Phase 2 Opt-In Cleanup Mode (Move to Trash Only)
 
     func unlockCleanupMode() {
@@ -810,16 +974,14 @@ final class DiskExplorerViewModel {
             return
         }
 
-        // Deduplicate by standardized path and filter out protected system/root paths.
-        var seenPaths = Set<String>()
+        // Collapse nested folder+child selections and filter out protected system/root paths.
+        let collapsedNodes = DiskTreeUpdater.collapseNestedTargets(nodes)
         var eligible: [DiskNode] = []
         var skippedProtected = 0
         let keepPath = keepConstraint?.keptURL.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
 
-        for node in nodes {
-            let path = node.url.standardizedFileURL.path
+        for node in collapsedNodes {
             let resolvedLower = node.url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
-            guard seenPaths.insert(path).inserted else { continue }
             if let keepPath, (resolvedLower == keepPath || keepPath.hasPrefix(resolvedLower + "/")) {
                 showToast("Blocked: refusing to trash the designated kept duplicate copy")
                 return
@@ -939,10 +1101,6 @@ final class DiskExplorerViewModel {
 
                 switch outcome {
                 case .success(let result):
-                    let trashedPaths = Set(result.succeeded.map { $0.originalURL.standardizedFileURL.path })
-                    if let sel = self.selectedNode, trashedPaths.contains(sel.url.standardizedFileURL.path) {
-                        self.selectedNode = nil
-                    }
                     let count = result.succeeded.count
                     let bytesStr = ByteFormatting.string(from: result.totalReclaimedBytes)
                     if result.failed.isEmpty {
@@ -951,11 +1109,186 @@ final class DiskExplorerViewModel {
                         self.showToast("Moved \(count) to Trash; \(result.failed.count) failed (see Safety Audit Log)")
                     }
                     if count > 0 {
-                        self.rescanCurrentRoot()
+                        let removedURLs = result.succeeded.map(\.originalURL)
+                        self.applyIncrementalPrune(removedURLs: removedURLs)
                     }
                 case .failure(let error):
                     self.showToast(error.localizedDescription)
                 }
+            }
+        }
+    }
+
+    // MARK: - Incremental Tree Pruning & Live FSEvents Watch
+
+    private func applyIncrementalPrune(removedURLs: [URL]) {
+        guard let existingResult = activeScanResult else {
+            rescanCurrentRoot()
+            return
+        }
+
+        let expiry = Date().addingTimeInterval(2.0)
+        recentlyPrunedPaths = recentlyPrunedPaths.filter { $0.value > Date() }
+        for url in removedURLs {
+            recentlyPrunedPaths[DiskTreeUpdater.canonicalPathKey(url)] = expiry
+        }
+
+        let pruned = DiskTreeUpdater.prune(
+            scanResult: existingResult,
+            removedURLs: removedURLs,
+            isHotspotsVirtualRoot: isHotspotsScan
+        )
+
+        guard pruned.removedNodeCount > 0 else {
+            reconcileSelectionWithDisplayedNodes()
+            return
+        }
+
+        let updatedResult = pruned.scanResult
+        let capturedAt = Date()
+        activeScanResult = updatedResult
+        rootNode = updatedResult.rootNode
+        navigationStack = DiskTreeUpdater.reconcileNavigationStack(navigationStack, in: updatedResult.rootNode)
+        currentFolder = navigationStack.last
+        activeSnapshotDate = capturedAt
+        isRestoredFromSnapshot = false
+
+        recomputeFolderBreakdowns()
+        recomputeFilteredItems()
+        selection.reconcile(with: displayedNodes, selectFirstIfEmpty: false)
+        syncPrimarySelectionNode()
+
+        // Persist the pruned snapshot off the main thread so relaunch stays accurate without rescanning.
+        if !isHotspotsScan {
+            let storeRef = self.snapshotStore
+            Task { [weak self] in
+                let updatedList = await Task.detached(priority: .utility) {
+                    _ = try? storeRef.save(scanResult: updatedResult, capturedAt: capturedAt)
+                    return storeRef.listMetadata()
+                }.value
+                await MainActor.run {
+                    self?.savedSnapshots = updatedList
+                }
+            }
+        }
+    }
+
+    private func stopLiveFilesystemWatcher() {
+        fsEventsDebounceTask?.cancel()
+        fsEventsDebounceTask = nil
+        fsEventsRefreshTask?.cancel()
+        fsEventsRefreshTask = nil
+        pendingFSEventPaths.removeAll()
+        fsWatcher.stop()
+        isLiveWatching = false
+    }
+
+    private func updateLiveFilesystemWatcher() {
+        stopLiveFilesystemWatcher()
+        guard liveWatchEnabled, !isScanning, let root = rootNode else {
+            return
+        }
+
+        let watchedURLs: [URL]
+        if isHotspotsScan {
+            watchedURLs = root.children.map(\.url)
+        } else if root.url.standardizedFileURL.path == "/" {
+            // Avoid attaching an FSEvents stream to the entire `/` root; watch the active subfolder instead.
+            if let folder = currentFolder, folder.url.standardizedFileURL.path != "/" {
+                watchedURLs = [folder.url]
+            } else {
+                return
+            }
+        } else {
+            watchedURLs = [root.url]
+        }
+
+        guard !watchedURLs.isEmpty else { return }
+
+        let home = NSHomeDirectory()
+        let excludedPrefixes = [
+            SafetyGuard.defaultAppSupportDirectoryURL().path,
+            snapshotStore.directoryURL.path,
+            "\(home)/Library/Saved Application State",
+            "\(home)/Library/Biome",
+            "\(home)/Library/Metadata",
+        ]
+
+        let started = fsWatcher.start(
+            watching: watchedURLs,
+            excludedPrefixes: excludedPrefixes,
+            latency: 0.5
+        ) { [weak self] paths in
+            Task { @MainActor [weak self] in
+                self?.enqueueFSEventPaths(paths)
+            }
+        }
+        isLiveWatching = started
+    }
+
+    private func enqueueFSEventPaths(_ paths: [String]) {
+        guard liveWatchEnabled, !isScanning, rootNode != nil else { return }
+        let now = Date()
+        recentlyPrunedPaths = recentlyPrunedPaths.filter { $0.value > now }
+
+        for path in paths {
+            let key = DiskTreeUpdater.canonicalPathKey(path: path)
+            if recentlyPrunedPaths[key] != nil {
+                continue
+            }
+            pendingFSEventPaths.insert(path)
+        }
+        guard !pendingFSEventPaths.isEmpty else { return }
+
+        fsEventsDebounceTask?.cancel()
+        fsEventsDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                self?.flushPendingFSEvents()
+            }
+        }
+    }
+
+    private func flushPendingFSEvents() {
+        guard !isScanning, !isExecutingTrash, !isPreparingTrash, activeSheet == nil else {
+            return
+        }
+        guard let currentResult = activeScanResult, !pendingFSEventPaths.isEmpty else {
+            pendingFSEventPaths.removeAll()
+            return
+        }
+        let batchPaths = Array(pendingFSEventPaths)
+        pendingFSEventPaths.removeAll()
+        let generation = scanGeneration
+        let hotspots = isHotspotsScan
+        let scannerRef = self.scanner
+
+        fsEventsRefreshTask?.cancel()
+        fsEventsRefreshTask = Task { [weak self] in
+            let updated = await Task.detached(priority: .utility) {
+                await DiskTreeUpdater.applyFilesystemEvents(
+                    to: currentResult,
+                    eventPaths: batchPaths,
+                    isHotspotsVirtualRoot: hotspots,
+                    scanner: scannerRef
+                )
+            }.value
+
+            guard !Task.isCancelled, let updated else { return }
+            await MainActor.run {
+                guard let self, self.scanGeneration == generation, !self.isScanning else { return }
+                self.activeScanResult = updated
+                self.rootNode = updated.rootNode
+                self.navigationStack = DiskTreeUpdater.reconcileNavigationStack(self.navigationStack, in: updated.rootNode)
+                self.currentFolder = self.navigationStack.last
+                self.activeSnapshotDate = Date()
+                self.isRestoredFromSnapshot = false
+                self.refreshVolumeInfo()
+                self.recomputeFolderBreakdowns()
+                self.recomputeFilteredItems()
+                self.selection.reconcile(with: self.displayedNodes, selectFirstIfEmpty: false)
+                self.syncPrimarySelectionNode()
             }
         }
     }
@@ -1040,6 +1373,7 @@ final class DiskExplorerViewModel {
             await MainActor.run {
                 guard let self, self.filterGeneration == generation else { return }
                 self.filterResult = computed
+                self.reconcileSelectionWithDisplayedNodes()
             }
         }
     }
@@ -1049,6 +1383,7 @@ final class DiskExplorerViewModel {
         filterGeneration &+= 1
         guard let root = rootNode, let folder = currentFolder else {
             filterResult = FilterResult(items: [], totalMatchedCount: 0, totalMatchedBytes: 0, isTruncated: false)
+            reconcileSelectionWithDisplayedNodes()
             return
         }
         filterResult = NodeFilterEngine.filteredItems(
@@ -1057,5 +1392,6 @@ final class DiskExplorerViewModel {
             criteria: criteria,
             flatLimit: 500
         )
+        reconcileSelectionWithDisplayedNodes()
     }
 }

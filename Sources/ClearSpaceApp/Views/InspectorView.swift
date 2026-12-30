@@ -6,7 +6,9 @@ struct InspectorView: View {
 
     var body: some View {
         ScrollView {
-            if let node = viewModel.selectedNode {
+            if viewModel.activeViewMode == .fileList && viewModel.selectedNodesInList.count > 1 {
+                multiSelectionInspector(nodes: viewModel.selectedNodesInList)
+            } else if let node = viewModel.selectedNode {
                 VStack(alignment: .leading, spacing: 16) {
                     header(node)
                     Divider()
@@ -226,5 +228,144 @@ struct InspectorView: View {
                     .padding(.top, 4)
             }
         }
+    }
+
+    private func multiSelectionInspector(nodes: [DiskNode]) -> some View {
+        let effective = DiskTreeUpdater.collapseNestedTargets(nodes)
+        let effectiveBytes = effective.reduce(Int64(0)) { $0 + $1.allocatedSize }
+        let folderCount = effective.filter(\.isDirectory).count
+        let fileCount = effective.count - folderCount
+        let reclaimableBytes = effective.reduce(Int64(0)) { $0 + $1.reclaimableSize }
+        let protectedCount = effective.filter { viewModel.safetyGuard.isProtectedPath($0.url) }.count
+        let unlocked = viewModel.isCleanupModeUnlocked
+        let eligibleCount = effective.count - protectedCount
+
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.title2)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 42, height: 42)
+                    .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Multiple Items Selected")
+                        .font(.headline)
+                    Text("\(nodes.count) selected" + (effective.count < nodes.count ? " (\(effective.count) top-level)" : ""))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            VStack(spacing: 8) {
+                infoRow("Effective Size", ByteFormatting.string(from: effectiveBytes))
+                if viewModel.currentFolderBytes > 0 {
+                    let pct = min(100, (Double(effectiveBytes) / Double(viewModel.currentFolderBytes)) * 100.0)
+                    infoRow("Share of Folder", String(format: "%.2f%%", pct))
+                }
+                infoRow("Folders / Files", "\(folderCount) / \(fileCount)")
+                if reclaimableBytes > 0 {
+                    infoRow("Unneeded Space", ByteFormatting.string(from: reclaimableBytes))
+                }
+                if protectedCount > 0 {
+                    infoRow("Protected Items", "\(protectedCount)")
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("SELECTED PREVIEW")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                ForEach(nodes.prefix(8)) { item in
+                    HStack(spacing: 6) {
+                        Image(systemName: item.isDirectory ? "folder.fill" : item.category.sfSymbol)
+                            .font(.caption2)
+                            .foregroundStyle(item.isDirectory ? Color.accentColor : item.category.color)
+                            .frame(width: 14)
+                        Text(item.name)
+                            .font(.caption2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Text(item.formattedSize)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if nodes.count > 8 {
+                    Text("+ \(nodes.count - 8) more item(s)")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            Divider()
+
+            let tint: Color = unlocked ? .orange : .green
+            HStack(spacing: 8) {
+                Image(systemName: unlocked ? "exclamationmark.shield.fill" : "lock.shield.fill")
+                    .foregroundStyle(tint)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(unlocked ? "Cleanup Mode Unlocked" : "Read-Only Lock Active")
+                        .font(.caption.weight(.semibold))
+                    Text(unlocked ? "Batch Move to Trash requires explicit confirmation." : "Nothing can be deleted while locked.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+
+            Divider()
+
+            VStack(spacing: 8) {
+                Button {
+                    viewModel.revealNodesInFinder(nodes)
+                } label: {
+                    Label("Reveal All in Finder", systemImage: "arrow.right.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    viewModel.copyPaths(nodes)
+                } label: {
+                    Label("Copy All Paths", systemImage: "doc.on.doc")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    viewModel.clearFileSelection()
+                } label: {
+                    Label("Clear Selection", systemImage: "xmark.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+
+                if unlocked {
+                    Button {
+                        viewModel.requestMoveToTrashForSelection()
+                    } label: {
+                        Label("Move \(eligibleCount) Items to Trash…", systemImage: "trash.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .disabled(eligibleCount == 0 || viewModel.isExecutingTrash || viewModel.isPreparingTrash)
+                } else {
+                    Text("Read-Only Mode active. Click the green shield (⌘⇧S) to unlock Move to Trash.")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .multilineTextAlignment(.center)
+                        .padding(.top, 4)
+                }
+            }
+        }
+        .padding(16)
     }
 }

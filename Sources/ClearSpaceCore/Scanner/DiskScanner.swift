@@ -114,7 +114,130 @@ public final class DiskScanner: Sendable {
         "/System/Volumes/Hardware",
     ]
 
+    public static func isSkippedRootSubpath(_ path: String) -> Bool {
+        skippedRootSubpaths.contains(path)
+    }
+
     public init() {}
+
+    /// Rapidly summarizes a directory at a Quick Scan shallow boundary via POSIX traversal,
+    /// returning a `DiskNode` with `isShallowSummary = true` and empty `children`.
+    public func summarizeShallowDirectory(
+        url: URL,
+        existingID: UUID? = nil,
+        displayName: String? = nil,
+        insidePackage: Bool = false,
+        options: ScanOptions = ScanOptions()
+    ) throws -> DiskNode {
+        try Task.checkCancellation()
+        let standardizedURL = url.standardizedFileURL
+        let resolvedURL = standardizedURL.resolvingSymlinksInPath().standardizedFileURL
+        let values = try? standardizedURL.resourceValues(forKeys: Self.resourceKeySet)
+        let dirIsPackage = values?.isPackage ?? false
+        let childInsidePackage = insidePackage || dirIsPackage
+        let customExclusions = Set(options.customExcludedPaths.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
+
+        var rootStat = stat()
+        let rootDev: dev_t? = (stat(resolvedURL.path, &rootStat) == 0) ? rootStat.st_dev : nil
+
+        let dirJunk = JunkClassifier.classify(
+            url: standardizedURL,
+            isDirectory: true,
+            sizeBytes: 0,
+            insidePackage: insidePackage
+        )
+        var state = MutableScanState(startTime: CFAbsoluteTimeGetCurrent(), onProgress: nil)
+        let totals = try accumulateSubtreePOSIX(
+            rootPath: standardizedURL.path,
+            rootDev: rootDev,
+            rootInsideJunk: dirJunk != nil,
+            rootInsidePackage: childInsidePackage,
+            options: options,
+            customExclusions: customExclusions,
+            state: &state
+        )
+        let finalDirJunk = JunkClassifier.classify(
+            url: standardizedURL,
+            isDirectory: true,
+            sizeBytes: totals.allocated,
+            insidePackage: insidePackage
+        )
+        let dirReclaimable: Int64 = finalDirJunk != nil ? totals.allocated : totals.reclaimable
+        let name = displayName ?? (standardizedURL.lastPathComponent.isEmpty ? standardizedURL.path : standardizedURL.lastPathComponent)
+
+        return DiskNode(
+            id: existingID ?? UUID(),
+            name: name,
+            url: standardizedURL,
+            isDirectory: true,
+            isPackage: dirIsPackage,
+            allocatedSize: totals.allocated,
+            logicalSize: totals.logical,
+            fileCount: totals.fileCount,
+            modificationDate: values?.contentModificationDate,
+            junkClassification: finalDirJunk,
+            reclaimableSize: dirReclaimable,
+            isShallowSummary: true,
+            children: []
+        )
+    }
+
+    /// Stats a single non-directory file or symbolic link for targeted incremental refreshes.
+    /// Returns `nil` when the path no longer exists or is excluded as a cloud placeholder.
+    public func scanSingleFileOrSymlink(
+        url: URL,
+        existingID: UUID? = nil,
+        insidePackage: Bool = false,
+        options: ScanOptions = ScanOptions()
+    ) -> DiskNode? {
+        let standardizedURL = url.standardizedFileURL
+        guard let values = try? standardizedURL.resourceValues(forKeys: Self.resourceKeySet) else {
+            return nil
+        }
+        let isSymlink = values.isSymbolicLink ?? false
+        if isSymlink {
+            let allocSize = Self.allocatedSize(from: values)
+            let logSize = Self.logicalSize(from: values, fallback: allocSize)
+            return DiskNode(
+                id: existingID ?? UUID(),
+                name: standardizedURL.lastPathComponent,
+                url: standardizedURL,
+                isDirectory: false,
+                isPackage: false,
+                allocatedSize: allocSize,
+                logicalSize: logSize,
+                fileCount: 1,
+                modificationDate: values.contentModificationDate,
+                junkClassification: nil,
+                children: []
+            )
+        }
+        if options.excludeCloudDrives && CloudDriveClassifier.isCloudOnlyPlaceholder(values: values) {
+            return nil
+        }
+        let isPackage = values.isPackage ?? false
+        let allocSize = Self.allocatedSize(from: values)
+        let logSize = Self.logicalSize(from: values, fallback: allocSize)
+        let junk = JunkClassifier.classify(
+            url: standardizedURL,
+            isDirectory: false,
+            sizeBytes: allocSize,
+            insidePackage: insidePackage
+        )
+        return DiskNode(
+            id: existingID ?? UUID(),
+            name: standardizedURL.lastPathComponent,
+            url: standardizedURL,
+            isDirectory: false,
+            isPackage: isPackage,
+            allocatedSize: allocSize,
+            logicalSize: logSize,
+            fileCount: 1,
+            modificationDate: values.contentModificationDate,
+            junkClassification: junk,
+            children: []
+        )
+    }
 
     public func scan(
         rootURL: URL,

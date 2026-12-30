@@ -22,7 +22,8 @@
 
 - **Interactive Squarified Treemap**: Hover to inspect, click to select, double-click folders to zoom in, color-coded by file type with sparkle badges on unneeded items.
 - **Breakdown Charts (Swift Charts)**: Donut chart of space by File Type and horizontal bar chart of Top 12 File Formats (extensions) with click-to-filter.
-- **Sortable File List**: Hierarchy (**Current Folder**) or flat recursive (**All Matching Files**) views with proportional size bars, `Reveal in Finder`, and `Copy Path`.
+- **Sortable File List with Multi-Select Batching**: Hierarchy (**Current Folder**) or flat recursive (**All Matching Files**) views with proportional size bars, row checkboxes, `⌘`-click toggle / `⇧`-click range selection, `⌘⌥A` select all, batch **Reveal in Finder**, **Copy Paths**, nested-selection deduplication, and gated **Move N to Trash…** (`⌘⌫`) confirmation.
+- **Incremental Tree Pruning & Live `FSEvents` Watch**: Trashing items updates sizes, counts, breakdowns, and saved snapshots immediately in memory without forcing a full rescan, while optional **Live Folder Watch** (`CoreServices` `FSEvents`) incrementally refreshes folders modified externally.
 - **Not Needed / Useless Files Explorer**: Informed by open-source macOS cleanup categories (`mac-cleanup-py`, `Mole`), grouping caches, developer build artifacts (`DerivedData`, `node_modules`, `__pycache__`, Gradle/Simulator caches), logs/crash reports, installers (`.dmg`, `.pkg`, `.iso`, `.xip`), Trash, and temp/metadata clutter (`.DS_Store`, `._*`, `.tmp`, `.bak`, `.part`) without double-counting.
 - **Duplicate File Detection (Exact SHA-256)**: 3-stage read-only detector (exact size + hardlink inode deduplication → partial head/tail hash → full streaming `CryptoKit.SHA256`) available in both the GUI **Duplicates** tab (`⌘5`) and MCP (`find_duplicate_files`).
 - **Persistent Scan Snapshots**: Compressed LZFSE snapshots stored under `~/Library/Application Support/ClearSpace/snapshots/` (keyed by folder, depth, and cloud setting) so reopening the app loads instantly off the main thread. `ClearSpaceMCP` uses its own isolated `mcp-snapshots/` store by default with configurable freshness expiry; set `CLEARSPACE_MCP_SHARE_APP_SNAPSHOTS=1` to opt into sharing GUI app snapshots.
@@ -97,7 +98,9 @@ make test
 | `⌘R` | Rescan Current Location |
 | `⌘1` – `⌘5` | Switch view (`Treemap`, `Breakdown`, `Files`, `Not Needed`, `Duplicates`) |
 | `⌘↑` | Go Up One Folder |
-| `⌘⌥R` | Reveal Selected Item in Finder |
+| `⌘⌥R` | Reveal Selected Item(s) in Finder |
+| `⌘⌥A` | Select All Visible Files |
+| `⌘⌫` | Move Selected Items to Trash… (Cleanup Mode only, confirmation required) |
 | `⌘⌥I` | Toggle Inspector Sidebar |
 | `⌘⇧P` | Check Folder Access & Permissions |
 | `⌘⇧S` | Show Safety Policy & Hooks |
@@ -116,7 +119,8 @@ make test
 
 - **Completed (Phase 2)**: Opt-in session-only **Cleanup Mode (Move to Trash)** gated by `SafetyGuard` + `SafeTrashExecutor`, with explicit **`WILL DELETE / WILL MOVE TO TRASH`** confirmation modal listing exact paths, item count, and total size.
 - **Completed (Release Automation & v0.4.2 Hardening)**: GitHub Release workflow (`.github/workflows/release.yml`) with optional Developer ID signing/notarization, Homebrew Cask/Formula tap templates (`packaging/homebrew/`), and 6-specialist code review hardening across safety, scanner, SwiftUI concurrency, accessibility, and MCP JSON-RPC validation.
-- **Next**: Optional Apple Developer ID signing/notarization secrets, incremental `FSEvents` tree pruning after Move to Trash, and multi-select batching in the File List.
+- **Completed (Incremental Updates & Multi-Select)**: Instant in-memory `DiskNode` pruning after Move to Trash, live `CoreServices` `FSEvents` folder watching (`Live Folder Watch`), and `FileListView` multi-select batching (`⇧`/`⌘`-click, checkboxes, batch Inspector & context menus).
+- **Next**: Optional Apple Developer ID signing/notarization secrets for Gatekeeper-free distributed releases.
 
 ## License
 

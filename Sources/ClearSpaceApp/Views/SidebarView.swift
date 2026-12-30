@@ -64,6 +64,19 @@ struct SidebarView: View {
                         .help("Skips cloud-sync folders and un-downloaded iCloud placeholders during scans.")
                         .accessibilityHint("When enabled, avoids scanning iCloud Drive, Google Drive, OneDrive, and Dropbox.")
 
+                        Toggle(isOn: $viewModel.liveWatchEnabled) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text("Live Folder Watch")
+                                    .font(.caption.weight(.medium))
+                                Text("Auto-updates via macOS FSEvents")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+                        .help("Incrementally updates sizes and lists when files change on disk.")
+                        .accessibilityHint("When enabled, watches the active folder using macOS FSEvents for live updates.")
+
                         HStack {
                             Text("Quick Depth")
                                 .font(.caption2)

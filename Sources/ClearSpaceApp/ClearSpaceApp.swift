@@ -71,12 +71,26 @@ struct ClearSpaceApp: App {
                 .disabled(!viewModel.canNavigateUp)
 
                 Button("Reveal Selected in Finder") {
-                    if let node = viewModel.selectedNode {
+                    if viewModel.activeViewMode == .fileList && viewModel.selectedNodesInList.count > 1 {
+                        viewModel.revealNodesInFinder(viewModel.selectedNodesInList)
+                    } else if let node = viewModel.selectedNode {
                         viewModel.revealInFinder(node)
                     }
                 }
                 .keyboardShortcut("r", modifiers: [.command, .option])
-                .disabled(viewModel.selectedNode == nil)
+                .disabled(viewModel.selectedNode == nil && viewModel.selectedNodesInList.isEmpty)
+
+                Button("Select All Visible Files") {
+                    viewModel.activeViewMode = .fileList
+                    viewModel.selectAllDisplayedFiles()
+                }
+                .keyboardShortcut("a", modifiers: [.command, .option])
+                .disabled(viewModel.displayedNodes.isEmpty)
+
+                Button("Clear Selection") {
+                    viewModel.clearFileSelection()
+                }
+                .disabled(viewModel.selectedNodesInList.count <= 1)
 
                 Divider()
 
@@ -119,6 +133,19 @@ struct ClearSpaceApp: App {
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 .disabled(viewModel.isExecutingTrash)
+
+                Button("Move Selected to Trash…") {
+                    viewModel.requestMoveToTrashForSelection()
+                }
+                .keyboardShortcut(.delete, modifiers: [.command])
+                .disabled(
+                    !viewModel.isCleanupModeUnlocked
+                        || viewModel.effectiveSelectedBatchNodes.isEmpty
+                        || viewModel.isExecutingTrash
+                        || viewModel.activeSheet != nil
+                )
+
+                Divider()
 
                 Button("Toggle Inspector") {
                     viewModel.isInspectorVisible.toggle()

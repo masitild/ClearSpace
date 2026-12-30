@@ -73,6 +73,13 @@ Because systems with only Apple Command Line Tools (no full Xcode) omit `XCTest.
 - Skips `Library/CloudStorage`, `Library/Mobile Documents`, common sync directories (`Dropbox`, `OneDrive`, `Google Drive`, `Box`, `MEGA`, `Nextcloud`, etc.), and un-downloaded iCloud placeholders (`ubiquitousItemDownloadingStatus == .notDownloaded`), while still allowing users to scan a cloud folder directly when selected as the scan root.
 
 ### 10. macOS HIG, Accessibility & Finder Reveal
-- Toolbar and tab bar controls render SF Symbols alongside concise text labels with keyboard shortcuts (`⌘1`–`⌘5`, `⌘⇧H`, `⌘⇧Q`, `⌘⇧A`, `⌘⇧P`, `⌘⇧S`).
+- Toolbar and tab bar controls render SF Symbols alongside concise text labels with keyboard shortcuts (`⌘1`–`⌘5`, `⌘⇧H`, `⌘⇧K`, `⌘⇧A`, `⌘⇧P`, `⌘⇧S`, `⌘⌥A`, `⌘⌫`).
 - VoiceOver labels, values, traits, and custom actions cover treemap tiles, charts, list rows, and sidebar controls; selected filters show checkmarks (**Differentiate Without Color**), and toast transitions honor `@Environment(\.accessibilityReduceMotion)`.
 - `revealInFinder` tries `NSWorkspace.shared.selectFile(_:inFileViewerRootedAtPath:)`, falls back to `/usr/bin/open -R`, then opens the nearest existing parent folder for stale snapshot paths, explicitly activates Finder, and shows a non-blocking status toast. Row tap gestures exclude trailing `Copy`/`Reveal` buttons to prevent click contention.
+
+### 11. Incremental Tree Pruning & Live `FSEvents` Watch (`DiskTreeUpdater`, `DiskFSEventsWatcher`)
+- Moving items to Trash calls `DiskTreeUpdater.prune` directly on `activeScanResult`, removing trashed nodes in memory while short-circuiting untouched sibling subtrees by reference equality (`===`), reconciling the navigation stack, refreshing breakdowns synchronously, and persisting the updated snapshot off the main thread.
+- `DiskFSEventsWatcher` wraps `CoreServices` `FSEvents` (POSIX `realpath`-normalized watch paths, App Support/snapshot exclusions, relevant create/remove/rename/modify flag filtering, and a 600 ms debounce in `DiskExplorerViewModel`). External changes run `DiskTreeUpdater.applyFilesystemEvents`, which refreshes only affected directories and shallow summaries.
+
+### 12. File List Multi-Selection (`FileSelectionState`)
+- Pure value-type state supporting single click, `⌘`-click toggle, `⇧`-click anchored range extension, `⌘⇧`-click additive ranges, `Select All`, reconciliation against active filters, and `DiskTreeUpdater.collapseNestedTargets` so nested folder+child selections never double-count bytes or fail during batch Trash execution.
